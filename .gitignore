@@ -1,0 +1,16 @@
+# Virtual environment
+.venv/
+
+# CatBoost training logs
+catboost_info/
+
+# Trained model binaries
+outputs/models/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Claude Code local settings
+.claude/settings.local.json
