@@ -93,7 +93,7 @@ def main(target_model: str):
     plot_residuals(test_df, test_preds, FIGURES_DIR, target_model)
 
     # SHAP
-    run_shap_analysis(model, target_model, X_tr, X_te, FIGURES_DIR, RESULTS_DIR)
+    run_shap_analysis(model, target_model, X_tr, X_te, y_train, y_test, FIGURES_DIR, RESULTS_DIR)
 
     # 更新比較表格
     csv_path = RESULTS_DIR / "comparison_table.csv"

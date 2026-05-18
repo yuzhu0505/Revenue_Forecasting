@@ -146,9 +146,9 @@ def main():
 
     # 5. SHAP 解釋性分析
     print("\n[5/6] SHAP 解釋性分析（三個模型）...")
-    run_shap_analysis(model_xgb, "XGBoost", X_tr_xgb, X_te_xgb, FIGURES_DIR, RESULTS_DIR)
-    run_shap_analysis(model_lgb, "LightGBM", X_tr_lgb, X_te_lgb, FIGURES_DIR, RESULTS_DIR)
-    run_shap_analysis(model_cat, "CatBoost", X_tr_cat, X_te_cat, FIGURES_DIR, RESULTS_DIR)
+    run_shap_analysis(model_xgb, "XGBoost", X_tr_xgb, X_te_xgb, y_train, y_test, FIGURES_DIR, RESULTS_DIR)
+    run_shap_analysis(model_lgb, "LightGBM", X_tr_lgb, X_te_lgb, y_train, y_test, FIGURES_DIR, RESULTS_DIR)
+    run_shap_analysis(model_cat, "CatBoost", X_tr_cat, X_te_cat, y_train, y_test, FIGURES_DIR, RESULTS_DIR)
 
     # 6. 完成
     print("\n[6/6] 全部完成！")

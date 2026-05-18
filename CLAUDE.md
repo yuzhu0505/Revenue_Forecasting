@@ -17,6 +17,10 @@ $env:PYTHONIOENCODING="utf-8"; python main.py
 $env:PYTHONIOENCODING="utf-8"; python run_single.py XGBoost
 $env:PYTHONIOENCODING="utf-8"; python run_single.py LightGBM
 $env:PYTHONIOENCODING="utf-8"; python run_single.py CatBoost
+
+# Re-run SHAP only (no retraining, loads saved .pkl)
+$env:PYTHONIOENCODING="utf-8"; python run_shap_only.py XGBoost
+$env:PYTHONIOENCODING="utf-8"; python run_shap_only.py all
 ```
 
 `$env:PYTHONIOENCODING="utf-8"` is required on Windows to avoid cp950 encoding errors with Chinese output.

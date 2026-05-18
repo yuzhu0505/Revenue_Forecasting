@@ -14,6 +14,10 @@ def add_temporal_features(df: pd.DataFrame) -> pd.DataFrame:
     day_type_map = {1: 0, 2: 0, 3: 0, 4: 0, 5: 1, 6: 2, 7: 0}
     df["Day_Type"] = df["WeekdayTag"].map(day_type_map).fillna(0).astype(int)
 
+    for col in CATEGORICAL_FEATURES:
+        if col in df.columns:
+            df[col] = pd.Categorical(df[col])
+
     return df
 
 
