@@ -44,12 +44,9 @@ def run_one(target_model: str, specific_dates: list = None):
     y_train = train_df["Revenue"]
     y_test  = test_df["Revenue"]
 
-    if target_model == "XGBoost":
+    if target_model in ("XGBoost", "LightGBM"):
         X_tr, enc = encode_fn(train_df.drop(columns=["Revenue"]), fit=True)
         X_te, _   = encode_fn(test_df.drop(columns=["Revenue"]), encoder=enc, fit=False)
-    elif target_model == "LightGBM":
-        X_tr, les = encode_fn(train_df.drop(columns=["Revenue"]), fit=True)
-        X_te, _   = encode_fn(test_df.drop(columns=["Revenue"]), label_encoders=les, fit=False)
     else:  # CatBoost
         X_tr = encode_fn(train_df.drop(columns=["Revenue"]))
         X_te = encode_fn(test_df.drop(columns=["Revenue"]))
@@ -57,6 +54,11 @@ def run_one(target_model: str, specific_dates: list = None):
     pkl_path = MODELS_DIR / f"{target_model}_best.pkl"
     print(f"[SHAP] 載入模型：{pkl_path}")
     model = BaseModel.load(pkl_path)
+
+    # Restrict to the feature set the model was trained on (handles version mismatches)
+    if model.feature_names:
+        X_tr = X_tr[model.feature_names]
+        X_te = X_te[model.feature_names]
 
     run_shap_analysis(model, target_model, X_tr, X_te, y_train, y_test, FIGURES_DIR, RESULTS_DIR,
                       specific_dates=specific_dates)
