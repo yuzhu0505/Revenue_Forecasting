@@ -222,3 +222,106 @@ SHAP 診斷確認 2026 春節預測失準源於 OOD 定價，而非節日本身�
 | CatBoost | 43,172 | 61,516 | 38.16% | 0.327 |
 
 **最終最佳方案**：STL(period=7) + XGBoost，R²=0.476，SMAPE=32.52%。
+
+---
+
+## Section 11：替代模型實驗與特徵工程探索（2026-05）
+
+### 11.1 SARIMAX(1,1,1)(1,1,1)[7]
+
+**動機**：以統計時間序列模型為基準，納入相同的 13 個外生特徵（類別→one-hot，數值→StandardScaler，Lag NaN→訓練集均值填補）。
+
+**實作**（`run_sarima.py`）：
+- 差分階數：d=1, D=1（一般差分 + 週季節差分，period=7）
+- 外生特徵：CONTROLLABLE_FEATURES（5 個）+ Revenue_Lag364 + Revenue_Lag_Holiday_Pos + 類別 one-hot（pd.get_dummies, drop_first=True）
+- 以 statsmodels SARIMAX 訓練，直接呼叫 `result.forecast(steps=89, exog=X_test)` 做 90 天外插
+
+**結果**：
+
+| 指標 | Train | Test |
+|------|-------|------|
+| R² | 0.81 | −0.93 |
+| MAE | — | ~85,000 |
+| SMAPE | — | 125.44% |
+| AIC | 33,335.6 | — |
+
+**失敗根本原因**：雙重差分（d=1, D=1）做 90 步外插時，undifferencing 會指數累積誤差。模型在訓練集表現良好（R²=0.81），但測試集完全崩壞。這是 SARIMAX 的固有限制：適合短期（1~7 天）預測，不適合 90 天長程外插。
+
+---
+
+### 11.2 XGBoost Tweedie 損失函數
+
+**動機**：Tweedie 分佈（compound Poisson-Gamma）的 log link 保證預測非負，且對極端值更穩健，適合有長尾的營收分佈。
+
+**實作**（`run_tweedie_xgboost.py`）：
+1. 固定架構超參數，用 `TimeSeriesSplit` CV 掃描 `tweedie_variance_power` p ∈ {1.1, 1.2, …, 1.9}
+2. 最佳 p=1.7（CV RMSE 最小）
+3. 固定 p=1.7，Optuna 50 trials 調架構超參數
+
+**結果**：
+
+| 指標 | Test |
+|------|------|
+| R² | 0.348 |
+| SMAPE | 38.64% |
+
+（vs. 純 XGBoost baseline：R²=0.471，SMAPE=33.77%）
+
+**失敗根本原因**：營收的極端值（春節）由管理決策驅動，並非 compound Poisson 結構。log link 壓縮了春節高峰的預測值——模型看到低 AverageRate（2026 春節策略），log link 再進一步縮小預測值，導致比 MSE 損失更差的表現。
+
+---
+
+### 11.3 Prophet 節假日效應建模
+
+**動機**：Prophet 把每種 HolidayTag 視為獨立節假日效應，可以直接學到「春節 = 高峰」的關聯，不受樹模型葉節點均值限制。
+
+**實作**（`run_prophet.py`）：
+- 從非零 HolidayTag 建立 Prophet holiday DataFrame（6 種節假日類型，共 112 天）
+- 加入 6 個 regressor：AverageRate、MinimumRate、MaximumRate、StopSellCount、AvailableQuantity、Revenue_Lag364
+- `seasonality_mode="additive"`，yearly + weekly 季節性
+
+**結果**：
+
+| 指標 | Train | Test |
+|------|-------|------|
+| R² | 0.81 | −0.07 |
+| SMAPE | — | 44.60% |
+
+**失敗根本原因**：Prophet 的 regressor 是線性的。2026 春節 AverageRate 僅為歷史均值的一半（低價策略），線性 regressor 給出強烈負向修正，與節假日效應的正向信號衝突。非線性的「低價 × 春節 = 高佔房 × 高營收」交互效應無法被 additive 線性模型捕捉。
+
+---
+
+### 11.4 特徵工程探索（ReservationCount / RoomNights Lag364）
+
+**動機**：原始 Excel 有 ReservationCount 和 RoomNights 被 DROP_COLUMNS 排除（直接用有 data leakage），但 Lag364 版本（去年同日值）對測試集安全。2026 春節的 AverageRate_Lag364 指向 2025 春節高房價，可提供正向錨點。
+
+**新增 5 個特徵**：
+- `ReservationCount_Lag364`、`RoomNights_Lag364`：去年同日訂房／占房數
+- `AverageRate_Lag364`、`MinimumRate_Lag364`：去年同日房價
+- `RateSpread`：MaximumRate − MinimumRate（定價幅度）
+
+**三次實驗結果**：
+
+| 實驗 | 特徵數 | XGBoost Test R² | SMAPE |
+|------|--------|-----------------|-------|
+| 加入全部 5 個新特徵 | 19 | 0.424 | 36.44% |
+| 移除高相關特徵後 | 17 | 0.397 | 38.2% |
+| 完全回退 | 15 | **0.471** | **33.77%** |
+
+**失敗根本原因**：ReservationCount_Lag364 與 RoomNights_Lag364 和 Revenue_Lag364 的相關係數超過 0.90，引入強烈多重共線性。Optuna 在擴大的特徵空間中以 50 trials 找到不同的超參數（max_depth 6→3、learning_rate 0.008→0.004），泛化能力反而下降。SHAP 分析顯示 Revenue_Lag364 的重要性從第 1 名跌至第 10 名——票數被相關特徵瓜分。
+
+**決策**：完全回退至 15 個特徵，特徵工程路線關閉。
+
+---
+
+### Section 11 總結
+
+| 方法 | Test R² | SMAPE | 失敗原因 |
+|------|---------|-------|----------|
+| SARIMAX(1,1,1)(1,1,1)[7] | −0.93 | 125.44% | 90 天外插誤差爆炸 |
+| XGBoost Tweedie (p=1.7) | 0.348 | 38.64% | log link 壓縮春節高峰 |
+| Prophet + Holiday | −0.07 | 44.60% | 線性 regressor 無法捕捉非線性交互 |
+| 特徵工程（Lag + Spread） | 0.424 | 36.44% | 多重共線性破壞 Optuna 搜尋路徑 |
+| **純 XGBoost（baseline）** | **0.471** | **33.77%** | — |
+
+**結論**：現有 15 個特徵的 XGBoost 仍為最佳單模型。2026 春節預測不準的根本問題（OOD 低房價策略）無法由模型架構解決，屬於業務決策變化。
