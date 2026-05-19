@@ -18,6 +18,8 @@ def add_temporal_features(df: pd.DataFrame) -> pd.DataFrame:
         if col in df.columns:
             df[col] = pd.Categorical(df[col])
 
+    df["Revenue_Lag364"] = df["Revenue"].shift(364)
+
     return df
 
 

@@ -37,10 +37,11 @@ The pipeline runs: data load → feature engineering → encode → Optuna tune 
 - **`src/interpretability.py`** — SHAP TreeExplainer; produces beeswarm, importance bar, 5 dependence plots (controllable features × HolidayTag), AverageRate × Day_Type interaction, 3 waterfall plots, and `pricing_insights_<Model>.csv`
 - **`src/models/`** — `BaseModel` (joblib save/load); subclasses pass categorical features differently: XGBoost uses OrdinalEncoder, LightGBM uses LabelEncoder + `categorical_feature=`, CatBoost passes string columns directly
 
-## Feature Set (12 features)
+## Feature Set (13 features)
 
 Controllable: `AverageRate`, `MinimumRate`, `MaximumRate`, `StopSellCount`, `AvailableQuantity`
 Categorical: `WeekdayTag`, `HolidayTag`, `VocationTag`, `CelebrationTag`, `ActivityTag`, `Month`, `Day_Type`
+Lag (continuous): `Revenue_Lag364` — revenue from 364 days prior (= 52 weeks, same weekday); NaN for first 364 rows (2022-06-01 ~ 2023-05-31), handled natively by all three model families.
 
 `Year` was intentionally removed — as a categorical it caused a cold-start problem (only January 2026 in training, so Year=2026 had a low-revenue anchor that suppressed Spring Festival predictions).
 
@@ -51,4 +52,4 @@ Categorical: `WeekdayTag`, `HolidayTag`, `VocationTag`, `CelebrationTag`, `Activ
 
 ## Known Limitation
 
-Spring Festival 2026 (around 2026-02-17) is predicted as a trough instead of a peak. Root cause: 2026 Spring Festival `AverageRate` was less than half of historical years (hotel switched to a low-price/high-occupancy strategy), which is out-of-distribution. SHAP shows `MinimumRate=1900` and low `AverageRate` both contributing large negative values. Adding `Revenue_Lag364` would likely fix this at the cost of some SHAP interpretability for controllable factors.
+Spring Festival 2026 (around 2026-02-17) is predicted as a trough instead of a peak. Root cause: 2026 Spring Festival `AverageRate` was less than half of historical years (hotel switched to a low-price/high-occupancy strategy), which is out-of-distribution. SHAP shows `MinimumRate=1900` and low `AverageRate` both contributing large negative values. `Revenue_Lag364` has been added to address this — the lag value from Spring Festival 2025 provides a strong positive anchor. Trade-off: `Revenue_Lag364` is non-controllable and will reduce the relative SHAP contribution of pricing features on peak days.
