@@ -123,8 +123,8 @@ def main():
     results["XGBoost"] = {"metrics": xgb_metrics, "training_time": xgb_time, "n_trials": N_TRIALS}
 
     # --- LightGBM ---
-    X_tr_lgb, lgb_encoders = encode_for_lgbm(train_df.drop(columns=["Revenue"]), fit=True)
-    X_te_lgb, _ = encode_for_lgbm(test_df.drop(columns=["Revenue"]), label_encoders=lgb_encoders, fit=False)
+    X_tr_lgb, lgb_enc = encode_for_lgbm(train_df.drop(columns=["Revenue"]), fit=True)
+    X_te_lgb, _ = encode_for_lgbm(test_df.drop(columns=["Revenue"]), encoder=lgb_enc, fit=False)
 
     model_lgb, lgb_metrics, lgb_time = run_model(
         LGBMModel, "LightGBM", X_tr_lgb, y_train, X_te_lgb, y_test, train_df, test_df

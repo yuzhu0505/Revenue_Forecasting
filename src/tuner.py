@@ -23,15 +23,17 @@ def _xgboost_space(trial):
 
 def _lgbm_space(trial):
     return {
-        "n_estimators": trial.suggest_int("n_estimators", 100, 800),
-        "max_depth": trial.suggest_int("max_depth", 3, 8),
-        # num_leaves capped at 63 (LightGBM default) to prevent leaf-wise overfitting
-        "num_leaves": trial.suggest_int("num_leaves", 15, 63),
+        "n_estimators": trial.suggest_int("n_estimators", 100, 500),
+        "max_depth": trial.suggest_int("max_depth", 3, 7),
+        # Tightened: leaf-wise growth; 31 leaves on ~1,300 samples is already very expressive
+        "num_leaves": trial.suggest_int("num_leaves", 15, 31),
         "learning_rate": trial.suggest_float("learning_rate", 1e-3, 0.2, log=True),
         "subsample": trial.suggest_float("subsample", 0.5, 1.0),
         "colsample_bytree": trial.suggest_float("colsample_bytree", 0.5, 1.0),
-        # High min_child_samples forces each leaf to cover many samples → less overfitting
-        "min_child_samples": trial.suggest_int("min_child_samples", 30, 150),
+        # Raised floor: each leaf must cover at least 50 samples to prevent memorisation
+        "min_child_samples": trial.suggest_int("min_child_samples", 50, 200),
+        # min_split_gain prunes splits that don't improve the objective meaningfully
+        "min_split_gain": trial.suggest_float("min_split_gain", 0.0, 2.0),
         "reg_alpha": trial.suggest_float("reg_alpha", 1e-4, 10.0, log=True),
         "reg_lambda": trial.suggest_float("reg_lambda", 1e-4, 10.0, log=True),
     }

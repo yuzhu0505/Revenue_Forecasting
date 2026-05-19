@@ -90,3 +90,75 @@ SHAP 診斷確認 2026 春節預測失準源於 OOD 定價，而非節日本身�
 - LightGBM：0.41 → 0.144（明顯下降，Lag364 與 LabelEncoder 編碼方式相容性待確認）
 
 **結論**：`Revenue_Lag364` 對 XGBoost 效果顯著，確認年度週期錨點有助於改善預測。XGBoost 成為三模型中最佳，SMAPE 34.80%、R² 0.469。
+
+---
+
+## 8. 農曆對齊滯後特徵 Revenue_Lag_Holiday_Pos
+
+### 問題
+`Revenue_Lag364`（固定位移 364 天）無法對齊農曆節日：
+- 農曆節日每年偏移 10–30 天，52 週的位移根本不對應同一個節日
+- 例：2026-02-17 春節初一 → Lag364 指向 2025-02-18（春節已結束 20 天後的普通日，Revenue ≈ 35k），正確錨點應是 2025-01-29（春節初一，Revenue ≈ 175k）
+
+### 實作
+在 `_compute_holiday_aligned_lag()` 中：
+1. 對每段連續相同 HolidayTag（≠ 0）的日期，標記第 0、1、2... 天（day_offset）
+2. 建立查詢表 `(year, HolidayTag, day_offset) → Revenue`
+3. HolidayTag ≠ 0 的日期 → 查詢去年同一假期同一位置的 Revenue
+4. 無對應位置（假期長度不一致）→ 保持 NaN
+
+**技術注意**：HolidayTag 在 DataFrame 中以 float 儲存（`0.0`, `5.0`），需透過 `pd.to_numeric().astype(int).astype(str)` 正規化，否則字串比對會失敗。
+
+### 實驗版本對比
+| 版本 | 說明 | XGBoost R² |
+|------|------|------------|
+| Lag364 only（13 特徵）| 基準 | 0.469 |
+| Lag_Holiday_Pos（14 特徵）| 同位置對齊，兩特徵並存 | **0.471** |
+| Avg 版（去年同 tag 平均）| 整段假期均值 | 略低於 Pos |
+| Combined（填入式）| `pos.fillna(lag364)` 合一 | 0.448（↓）|
+| Lag364 + Lag91 + Lag182 | 加入中期 lag | 0.446（↓）|
+
+最終採用 **Lag364 + Lag_Holiday_Pos 雙特徵並存**：讓模型自行學習何時使用哪個錨點。合併成單一特徵反而降低表現，因為樹模型需要兩個欄位才能在 NaN 與非 NaN 之間做條件判斷。
+
+**結論**：14 特徵版本（Lag364 + Lag_Holiday_Pos）小幅改善 XGBoost，R² 0.469 → 0.471。
+
+---
+
+## 9. LightGBM 嚴重過擬合診斷與修正
+
+### 問題
+加入 Lag 特徵後，LightGBM 出現嚴重過擬合：
+- Train R² = 0.86，Test R² = 0.144（差距 0.72）
+- 遠遜於 XGBoost（Test R² 0.471）與 CatBoost（0.327）
+
+### 嘗試一：收緊搜索空間（tuner.py）
+調整 `_lgbm_space` 參數範圍：
+- `num_leaves`: 15–63 → 15–31（LightGBM 為葉優先生長，num_leaves 直接控制複雜度）
+- `min_child_samples`: 30–150 → 50–200（提高每葉最少樣本數下限）
+- `n_estimators`: 100–800 → 100–500
+- 新增 `min_split_gain`: 0.0–2.0（剪枝無意義的分裂）
+
+結果：Train R² 從 0.86 降至 0.70（過擬合減少），但 Test R² 僅微升至 0.153。搜索空間收緊無法解決根本問題。
+
+### 嘗試二：更換編碼方式（根本原因確認）
+**診斷**：LightGBM 設定 `categorical_feature=cat_cols` 時，會對類別特徵使用 Fisher 最優分裂（Optimal Split），在小樣本的 TimeSeriesSplit 早期 fold 中容易記憶訓練資料的類別組合，導致泛化失敗。
+
+**修正方案**：
+- `encode_for_lgbm` 改用 `OrdinalEncoder`（與 XGBoost 相同）
+- `LGBMModel.fit()` 移除 `categorical_feature=cat_cols`，讓 LightGBM 以數值方式處理所有特徵
+
+| 版本 | Train R² | Test R² |
+|------|----------|---------|
+| 原始（LabelEncoder + categorical_feature）| 0.86 | 0.144 |
+| 收緊搜索空間後 | 0.70 | 0.153 |
+| **OrdinalEncoder + 無 categorical hint** | **0.81** | **0.430** |
+
+### 最終三模型結果（14 特徵）
+
+| Model | MAE | RMSE | SMAPE | R² |
+|-------|-----|------|-------|----|
+| XGBoost | 38,877 | 54,566 | 33.77% | **0.471** |
+| LightGBM | 42,324 | 56,634 | 37.31% | 0.430 |
+| CatBoost | 43,172 | 61,516 | 38.16% | 0.327 |
+
+**結論**：LightGBM 過擬合的根本原因是原生類別分裂在小樣本 fold 上過度記憶。改用 OrdinalEncoder 後，Test R² 從 0.144 大幅提升至 0.430，與 XGBoost 差距僅 0.041。

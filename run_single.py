@@ -57,8 +57,8 @@ def main(target_model: str):
         X_tr, enc = encode_fn(train_df.drop(columns=["Revenue"]), fit=True)
         X_te, _ = encode_fn(test_df.drop(columns=["Revenue"]), encoder=enc, fit=False)
     elif target_model == "LightGBM":
-        X_tr, les = encode_fn(train_df.drop(columns=["Revenue"]), fit=True)
-        X_te, _ = encode_fn(test_df.drop(columns=["Revenue"]), label_encoders=les, fit=False)
+        X_tr, enc = encode_fn(train_df.drop(columns=["Revenue"]), fit=True)
+        X_te, _ = encode_fn(test_df.drop(columns=["Revenue"]), encoder=enc, fit=False)
     else:  # CatBoost
         X_tr = encode_fn(train_df.drop(columns=["Revenue"]))
         X_te = encode_fn(test_df.drop(columns=["Revenue"]))

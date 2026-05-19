@@ -72,22 +72,18 @@ def encode_for_xgboost(df: pd.DataFrame, encoder=None, fit=True):
     return df, encoder
 
 
-def encode_for_lgbm(df: pd.DataFrame, label_encoders: dict = None, fit: bool = True):
-    """Remap categoricals to consecutive 0-based integers as LightGBM requires."""
-    from sklearn.preprocessing import LabelEncoder
+def encode_for_lgbm(df: pd.DataFrame, encoder=None, fit: bool = True):
+    """OrdinalEncoder for LightGBM — same numerical treatment as XGBoost."""
     df = df.copy()
     cat_cols = [c for c in CATEGORICAL_FEATURES if c in df.columns]
+    df[cat_cols] = df[cat_cols].astype(str)
     if fit:
-        label_encoders = {}
-        for col in cat_cols:
-            le = LabelEncoder()
-            df[col] = le.fit_transform(df[col].astype(str))
-            label_encoders[col] = le
+        encoder = OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1)
+        df[cat_cols] = encoder.fit_transform(df[cat_cols])
     else:
-        for col in cat_cols:
-            le = label_encoders[col]
-            df[col] = le.transform(df[col].astype(str))
-    return df, label_encoders
+        df[cat_cols] = encoder.transform(df[cat_cols])
+    df[cat_cols] = df[cat_cols].astype(float)
+    return df, encoder
 
 
 def encode_for_catboost(df: pd.DataFrame):
