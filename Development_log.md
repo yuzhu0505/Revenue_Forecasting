@@ -325,3 +325,77 @@ SHAP 診斷確認 2026 春節預測失準源於 OOD 定價，而非節日本身�
 | **純 XGBoost（baseline）** | **0.471** | **33.77%** | — |
 
 **結論**：現有 15 個特徵的 XGBoost 仍為最佳單模型。2026 春節預測不準的根本問題（OOD 低房價策略）無法由模型架構解決，屬於業務決策變化。
+
+---
+
+## Section 12：TFT（Temporal Fusion Transformer）實驗（2026-05）
+
+### 動機
+
+TFT 是目前學術界與業界最受推薦的多步時序預測神經網路架構，具備：
+- Variable Selection Network（VSN）：自動學習特徵重要性
+- Multi-head attention：跨時間步的長程依賴
+- 原生支援「已知未來特徵」（房價、假日標籤）與「未知未來特徵」（Revenue）的分離建模
+- 不受葉節點均值限制，理論上能學到比 XGBoost 更極端的春節高峰值
+
+### 環境設置
+
+Python 3.14.4 不被 torch/pytorch-forecasting 支援（官方上限 3.12），需另建環境：
+- 安裝 Python 3.12，建立 `.venv312`
+- 安裝 `torch 2.11.0+cu128`（CUDA 12.8 wheel，相容 CUDA 13.1 Driver）
+- 安裝 `lightning==2.5.0`、`pytorch-forecasting==1.7.0`
+
+### 實作（`run_tft.py`）
+
+**特徵角色分配**：
+
+| 特徵 | TFT 角色 |
+|------|----------|
+| AverageRate, MinimumRate, MaximumRate, StopSellCount, AvailableQuantity | `time_varying_known_reals` |
+| Revenue_Lag364 | `time_varying_known_reals`（測試期值指向 2025 同期，已知）|
+| WeekdayTag, HolidayTag, VocationTag, CelebrationTag, ActivityTag, Month, Day_Type | `time_varying_known_categoricals` |
+| Revenue | `time_varying_unknown_reals`（target）|
+| Revenue_Lag_Holiday_Pos | 排除（NaN ~95%）|
+
+**模型架構**：
+- hidden_size=64，attention_head_size=4，dropout=0.1，hidden_continuous_size=32
+- 總參數量：342,075
+- max_encoder_length=365，max_prediction_length=90
+- 損失函數：QuantileLoss（分位數 [0.1, 0.25, 0.5, 0.75, 0.9]）
+- 取 0.5 分位數（中位數）作為點預測
+
+**訓練設定**：
+- GPU：NVIDIA GeForce RTX 3050（CUDA 可用）
+- EarlyStopping（patience=15，monitor=val_loss）
+- ModelCheckpoint（save_top_k=1）
+
+### 結果
+
+| 指標 | Train（in-sample）| Test |
+|------|-------------------|------|
+| 最佳 val_loss | 25,738.7 | — |
+| R² | — | −1.44 |
+| MAE | — | 92,972 |
+| RMSE | — | 117,237 |
+| SMAPE | — | 81.68% |
+
+EarlyStopping 在 epoch 15 停止（最佳 epoch 為 epoch 0）。
+
+### 失敗根本原因
+
+**單一實體資料量不足，導致即時過擬合**：
+
+1. **模型容量遠超資料多樣性**：342K 參數面對 1 個飯店、~980 個高度重疊的訓練窗口，模型在 epoch 0 後立即開始記憶訓練序列。訓練 loss 從 100k 降至 12k，但 val_loss 從 25k 升至 54k。
+
+2. **驗證集只有 1 個樣本**：僅有 1 條 90 天的驗證序列，val_loss 的隨機雜訊極大，EarlyStopping 在最佳 epoch 為 epoch 0 的情況下等了 15 個 epoch 才停止，而這 15 個 epoch 已充分過擬合。
+
+3. **TFT 設計假設**：TFT 的 attention 機制設計用於從多實體中學習跨實體的共同時序模式（幾十到幾百個飯店/門市）。單一實體的情況下，attention 無法學到跨序列的泛化規律。
+
+### Section 12 總結
+
+| 方法 | Test R² | SMAPE | 失敗原因 |
+|------|---------|-------|----------|
+| TFT（hidden=64，epoch 0 最佳）| −1.44 | 81.68% | 單實體過擬合，342K 參數 vs 1 間飯店 |
+| **純 XGBoost（baseline）** | **0.471** | **33.77%** | — |
+
+**結論**：TFT 在單一飯店場景下因資料多樣性不足而嚴重過擬合，不適用於此資料集。若未來能取得多間飯店的聯合資料，TFT 的跨實體學習能力可能發揮優勢。當前最佳方案仍為 15 特徵 XGBoost，R²=0.471。
