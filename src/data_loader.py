@@ -16,8 +16,12 @@ def fill_missing_dates(df: pd.DataFrame) -> pd.DataFrame:
     df = df.reindex(full_idx)
     df.index.name = "StayDate"
 
-    # 數量欄位：無訂單天填 0
-    zero_fill_cols = ["Revenue", "AvailableQuantity", "StopSellCount",
+    # Revenue：線性插值取代補 0，消除缺失天的假零值
+    if "Revenue" in df.columns:
+        df["Revenue"] = df["Revenue"].interpolate(method="linear").fillna(0)
+
+    # 其他數量欄位：無訂單天填 0
+    zero_fill_cols = ["AvailableQuantity", "StopSellCount",
                       "ReservationCount", "RoomCount", "RoomNights"]
     for col in zero_fill_cols:
         if col in df.columns:
