@@ -1,7 +1,7 @@
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_PATH = BASE_DIR / "data" / "Revenue_ER-DH.xlsx"
+DATA_PATH = BASE_DIR / "data" / "Revenue_ER-DH_v2.xlsx"
 OUTPUT_DIR = BASE_DIR / "outputs"
 FIGURES_DIR = OUTPUT_DIR / "figures"
 MODELS_DIR = OUTPUT_DIR / "models"
@@ -13,11 +13,11 @@ TEST_MONTHS = 3
 
 DROP_COLUMNS = [
     "ReservationCount", "RoomCount", "RoomNights", "HotelId",
-    "WeekdayName", "HolidayName", "VocationName", "CelebrationName", "ActivityName",
+    "WeekdayName", "HolidayName", "VocationName", "ActivityName",
 ]
 
 CATEGORICAL_FEATURES = [
-    "WeekdayTag", "HolidayTag", "VocationTag", "CelebrationTag", "ActivityTag",
+    "WeekdayTag", "HolidayTag", "VocationTag", "ActivityTypeTag",
     "Month", "Day_Type",
 ]
 
