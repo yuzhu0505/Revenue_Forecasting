@@ -40,7 +40,7 @@ def fill_missing_dates(df: pd.DataFrame) -> pd.DataFrame:
     # Tag 欄位（WeekdayTag 根據日期重新計算，其他 ffill）
     df["WeekdayTag"] = df.index.dayofweek + 1  # 1=Mon ... 7=Sun
 
-    tag_cols = ["HolidayTag", "VocationTag", "ActivityTypeTag"]
+    tag_cols = ["HolidayTag", "VocationTag", "ActivityTag"]
     name_cols = ["WeekdayName", "HolidayName", "VocationName", "ActivityName"]
     for col in tag_cols + name_cols:
         if col in df.columns:
