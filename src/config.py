@@ -18,7 +18,7 @@ DROP_COLUMNS = [
 
 CATEGORICAL_FEATURES = [
     "WeekdayTag", "HolidayTag", "VocationTag", "ActivityTag",
-    "Month",
+    "Month", "Day_Type",
 ]
 
 CONTROLLABLE_FEATURES = [
