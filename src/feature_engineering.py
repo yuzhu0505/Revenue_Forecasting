@@ -43,12 +43,6 @@ def add_temporal_features(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
     df["Month"] = df.index.month
 
-    # WeekdayTag: 1=Mon, 2=Tue, ..., 6=Sat, 7=Sun (pandas dayofweek: 0=Mon ... 6=Sun)
-    # Day_Type: 0=平日(Mon-Thu + Sun), 1=旺日(Fri), 2=假日(Sat)
-    # WeekdayTag 1-4=Mon-Thu → 平日(0), 5=Fri → 旺日(1), 6=Sat → 假日(2), 7=Sun → 平日(0)
-    day_type_map = {1: 0, 2: 0, 3: 0, 4: 0, 5: 1, 6: 2, 7: 0}
-    df["Day_Type"] = df["WeekdayTag"].map(day_type_map).fillna(0).astype(int)
-
     for col in CATEGORICAL_FEATURES:
         if col in df.columns:
             df[col] = pd.Categorical(df[col])
