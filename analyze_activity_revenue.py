@@ -427,29 +427,20 @@ def main():
                 print(f"  [SKIP][{year}] {name[:32]}: 無法解析 '{date_str[:40]}'")
 
     # 逐天計算增幅
-    # 基準：同年同月，排除「本活動自己的日期」（不排除所有活動日，
-    # 否則幾乎整年都是活動日，導致基準不足）
-    print("\n計算營收增幅...")
+    # 基準：所有資料的全期日均營收（單一值，不分月份年份）
+    # 每一天都和同一個基準比，反映活動日相對於整體平均的表現
+    print("\n計算營收增幅（基準：全期總平均）...")
+    overall_baseline = rev.mean()
+    print(f"  全期日均營收：{overall_baseline:,.0f}")
+
     day_rows = []
     for activity_name, src_year, dates in activities:
-        # 本活動日期的 Timestamp 集合
-        this_activity_ts = set(pd.Timestamp(d) for d in dates)
-
         for d in dates:
             ts = pd.Timestamp(d)
             if ts not in rev.index:
                 continue
             actual = rev[ts]
-            # 基準：同年同月、排除本活動自己的日期
-            mask = (
-                (rev.index.year == d.year) &
-                (rev.index.month == d.month) &
-                (~rev.index.isin(this_activity_ts))
-            )
-            baseline_days = rev[mask]
-            if len(baseline_days) < 3:
-                continue
-            baseline = baseline_days.mean()
+            baseline = overall_baseline
             pct = (actual - baseline) / baseline * 100
             day_rows.append({
                 "date":              d,
