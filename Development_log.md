@@ -399,3 +399,247 @@ EarlyStopping 在 epoch 15 停止（最佳 epoch 為 epoch 0）。
 | **純 XGBoost（baseline）** | **0.471** | **33.77%** | — |
 
 **結論**：TFT 在單一飯店場景下因資料多樣性不足而嚴重過擬合，不適用於此資料集。若未來能取得多間飯店的聯合資料，TFT 的跨實體學習能力可能發揮優勢。當前最佳方案仍為 15 特徵 XGBoost，R²=0.471。
+
+---
+
+## Section 13：Revenue 零值補值策略修正（線性插值）
+
+### 問題
+原始資料中某些日期缺少訂房紀錄（如連假前後），`fill_missing_dates()` 對 Revenue 補 0。但「補 0」相當於告訴模型「這天沒有收入」，對仍有基礎營收的天數會造成假性低谷，污染訓練資料。
+
+### 修正
+`src/data_loader.py` → `fill_missing_dates()`：
+
+```python
+# 改前
+df["Revenue"] = df["Revenue"].fillna(0)
+
+# 改後
+df["Revenue"] = df["Revenue"].interpolate(method="linear").fillna(0)
+```
+
+線性插值讓缺失日的 Revenue 在前後有值的天之間平滑過渡，消除假零值帶來的異常殘差。若頭尾仍有 NaN 才補 0。
+
+---
+
+## Section 14：ActivityTag 語義分類（0–4）與資料整合
+
+### 動機
+原始 ActivityTag 只有 0/1（無/有活動），無法區分活動類型對營收的正負影響。
+4/11 鐵人三項明明帶來住房高峰，但模型的 ActivityTag=1 信號平均掉了不同類型活動的效應。
+
+### 語義分類
+老闆根據歷史紀錄手動補充：
+
+| Tag | 活動類型 | 舉例 |
+|-----|---------|------|
+| 0 | 無活動 | 一般平日 |
+| 1 | 藝文展覽 | 澎湖花火節、藝術季 |
+| 2 | 地方文化體驗 | 廟會、在地節慶 |
+| 3 | 體育競技 | 鐵人三項、馬拉松 |
+| 4 | 大型旅遊節慶 | 暑假旅遊節 |
+
+### 資料與 Pipeline 調整
+- 老闆將語義分類（ActivityTag 0-4）整合進 `Revenue_ER-DH.xlsx`，刪除 `Revenue_ER-DH_v2.xlsx`
+- `src/config.py`：`DATA_PATH` 改回 `Revenue_ER-DH.xlsx`
+- `src/data_loader.py`：欄位名 `ActivityTypeTag → ActivityTag`
+
+### 結果
+| 版本 | XGBoost SMAPE | R² |
+|------|--------------|-----|
+| 原始 0/1 | 33.77% | 0.471 |
+| 語義分類 0-4 | 35.22% | 0.460 |
+
+微退步但保留語義分類，因為它提供了更有意義的解釋性，未來可結合月份特徵進一步利用。
+
+### 4/11 鐵人三項未解問題
+ActivityTag=3（體育競技）在夏季帶來正向效應，但在冬季（鐵人三項通常在 4 月）效應不一致。Month 特徵已捕捉季節，Tag 3 本身無法穩定區分體育賽事的正負影響，模型無法可靠辨別 4/11 為高峰。
+
+---
+
+## Section 15：IsPandemic 實驗
+
+### 動機
+疫情期間（2021 年）的低營收資料是否能提供額外的基準資訊？加入 `IsPandemic` binary feature 後，模型理論上可區隔疫情分佈與正常分佈。
+
+### 實作
+- 讀取 `Revenue_ER-DH.xlsx`（含 2021 資料）並截取至 2021 年底
+- 合併時加入 `IsPandemic=1` 標記疫情期間
+- `Revenue_Lag364` 在疫情期間指向更早的無效歷史值
+
+### 結果
+| 版本 | XGBoost SMAPE |
+|------|--------------|
+| 不含疫情資料（baseline）| 35.22% |
+| 含疫情 + IsPandemic feature | 42.17% |
+
+### 失敗根本原因
+1. **分佈衝突**：疫情期間 Revenue 均值 ~79k，正常期間 ~138k+，兩者分佈差距過大
+2. **Lag 特徵污染**：疫情期 `Revenue_Lag364` 指向同樣是疫情低迷期的值，提供錯誤錨點
+3. **Optuna 搜索路徑改變**：加入大量低值樣本後，超參數空間被拉偏，即使有 IsPandemic flag 也無法隔絕影響
+
+**決策**：完全還原，維持訓練起點 2022-06-01。
+
+---
+
+## Section 16：Oversampling 可行性分析
+
+### 分析目標
+透過對高影響力類別（ActivityTag 非零、HolidayTag 非零）的樣本加權，讓模型在特殊日期的預測更準確。
+
+### ActivityTag Oversample 評估
+- Tag 3（體育競技）夏季為正向、冬季（含 4 月）為負向，方向不一致
+- Oversampling Tag 3 只會讓夏季更準、冬季更差，無法整體改善
+
+### HolidayTag Oversample 評估
+- 分析測試集誤差前 20 名：多數最大誤差出現在 HolidayTag=0（平日）而非連假
+- 連假本身誤差雙向分佈（部分低估、部分高估），加權無明確改善方向
+- 測試集只有 89 天，HolidayTag 非零天約 7 天，樣本量不足
+
+**結論**：Oversampling 對此資料集不可行，不實作。
+
+---
+
+## Section 17：Day_Type 冗餘性實驗 + LightGBM 異常
+
+### Day_Type 冗餘性
+`Day_Type` 由 `WeekdayTag` 決定性推算（1-4,7→0, 5→1, 6→2），理論上對樹模型完全冗餘。
+
+實驗結果：
+
+| 模型 | 有 Day_Type | 無 Day_Type |
+|------|------------|------------|
+| XGBoost | 35.22% | 35.22% |
+| LightGBM | 原始 39.47% | 44.55%（退步）|
+
+XGBoost 無影響（tree 可自行推算），但 LightGBM 去掉後退步。原因：LightGBM 的葉優先生長方式在少了明確的工作日類型節點後，需要更多分裂才能達到同等區分效果，超參數不再適配。
+
+**決策**：Day_Type 加回，保留 13 個特徵。
+
+### LightGBM 重跑異常
+Day_Type 加回後重跑三模型，LightGBM 出現嚴重過擬合：
+
+| 模型 | Train SMAPE | Test SMAPE | R² |
+|------|------------|------------|-----|
+| XGBoost | — | **35.22%** | **0.460** |
+| CatBoost | — | **36.44%** | 0.383 |
+| LightGBM | 28.98% | **55.80%** | 0.197 |
+
+Optuna 在 50 trials 內收斂到 `learning_rate=0.196`（過高），Train/Test 差距 26.8%。
+
+**現況**：LightGBM 問題暫緩，待增加 N_TRIALS 或調整搜索空間後再處理。
+
+---
+
+## Section 18：Log 轉換 + Duan Smearing 校正實驗
+
+### 背景
+Section 3 實驗四曾對目標變數做 `log1p` 轉換，R² 暴跌至 ~0.17。
+事後發現：當時還原時直接用 `expm1(pred)`，這還原的是**條件中位數**（retransformation bias），而非條件均值。
+
+對右偏分佈（Revenue 高峰遠高於中位數），這會系統性低估均值。
+
+### Duan Smearing 校正
+正確的還原公式：
+
+```python
+# 訓練集 log 殘差
+log_residuals = log1p(y_train) - model.predict(X_train_log)
+smearing_factor = mean(exp(log_residuals))
+
+# 還原：E[y|x] = exp(f(x)) × smearing_factor - 1
+y_pred_corrected = exp(log_pred) * smearing_factor - 1
+```
+
+### 實驗結果（XGBoost，Optuna 50 trials，log 空間）
+
+| 方法 | MAE | SMAPE | R² |
+|------|-----|-------|----|
+| Naive expm1（中位數）| 41,621 | 35.63% | 0.349 |
+| Smearing 校正（均值）| 40,342 | **34.52%** | 0.432 |
+| Baseline XGBoost（原始空間）| 40,525 | 35.22% | **0.460** |
+
+Smearing factor = **1.115**（均值比中位數高 11.5%，符合右偏分佈預期）。
+
+### 結論
+Log 空間訓練等價於最小化比例誤差（類似 SMAPE），加上正確還原後 SMAPE 確實略優於 baseline。但 R²（絕對誤差）仍輸給直接最小化 MSE 的原始空間訓練。
+整體差異不顯著，不採用此方案。
+
+---
+
+## Section 19：TimeSeriesSplit CV test_size 實驗
+
+### 問題
+`TimeSeriesSplit(n_splits=5)` 預設 test fold 大小 = n // (n_splits+1) ≈ 1340 // 6 = **223 天**，遠大於實際預測 horizon **90 天**。這讓 Optuna 評估的是「跨 7 個月平均預測能力」，不完全等同於「接下來 3 個月的預測能力」。
+
+### 修正方向
+`tuner.py`：`TimeSeriesSplit(n_splits=5, test_size=90)` 讓每個 CV fold 精確對齊 90 天 horizon。
+
+### 實驗結果
+
+| 設定 | XGBoost SMAPE | R² |
+|------|--------------|-----|
+| 預設（~223 天 fold）| **35.22%** | **0.460** |
+| test_size=90 | 37.76% | 0.397 |
+
+### 失敗根本原因
+較小的 test window 讓 Optuna 在每個 fold 的驗證集上過度擬合：
+- 選出 `min_child_weight=2`（過低，允許細粒度葉節點）
+- Train SMAPE=23.88% vs Test 37.76%，Train/Test gap 拉大
+
+原本的 ~223 天 fold 雖然「理論上不精確」，但較大的驗證窗口施加了更強的正規化壓力，讓 Optuna 選出泛化性更好的超參數。
+
+**決策**：維持預設 `TimeSeriesSplit(n_splits=5)`，不加 test_size。
+
+---
+
+## 目前最終成績（2026-05-27）
+
+| 模型 | MAE | RMSE | SMAPE | R² |
+|------|-----|------|-------|----|
+| **XGBoost** | **40,525** | **55,112** | **35.22%** | **0.460** |
+| CatBoost | 42,061 | 58,915 | 36.44% | 0.383 |
+| LightGBM | 52,408 | 67,223 | 55.80% | 0.197（異常，待修） |
+
+**特徵集（13 個）**：AverageRate, MinimumRate, MaximumRate, StopSellCount, AvailableQuantity, WeekdayTag, HolidayTag, VocationTag, ActivityTag, Month, Day_Type, Revenue_Lag364, Revenue_Lag_Holiday_Pos
+
+**已嘗試並放棄的方向彙整**
+
+| 實驗 | 結果 | 失敗原因 |
+|------|------|---------|
+| Log 轉換（naive expm1）| R²=0.17 | Retransformation bias（中位數非均值）|
+| Log 轉換 + Duan Smearing | SMAPE=34.52%，R²=0.432 | 整體差不多，不採用 |
+| IsPandemic feature | SMAPE=42.17% | 疫情分佈衝突，Lag 值污染 |
+| Oversampling | 未實作 | ActivityTag 方向不一致，Holiday 誤差雙向 |
+| TimeSeriesSplit test_size=90 | SMAPE=37.76% | 小窗口過擬合，泛化變差 |
+| TFT | SMAPE=81.68% | 單實體過擬合 |
+| STL + HW + ARIMA + XGBoost | SMAPE=54.26% | ARIMA 90 天外插崩壞 |
+
+---
+
+## Section 20：特徵篩選實驗（SHAP 引導，2026-06-02）
+
+### 動機
+以 SHAP 平均重要性（mean |SHAP value|）為引導，系統性測試移除低貢獻特徵是否改善 XGBoost SMAPE。
+SHAP 重要性由高到低：Month（~37k）、MinimumRate（~36k）、Revenue_Lag364、AverageRate、HolidayTag、WeekdayTag、VocationTag、Day_Type、StopSellCount、MaximumRate（~3.2k）、AvailableQuantity（~500）、Revenue_Lag_Holiday_Pos（~400）。
+
+### 實驗彙整
+
+| 移除特徵 | XGBoost SMAPE | 結論 |
+|---------|--------------|------|
+| 基準（13 特徵）| 35.22% | — |
+| MinimumRate + MaximumRate | 38.82% | MinimumRate SHAP ~36k，不可移除 |
+| MaximumRate 單獨 | 36.39% | 略退步，SHAP ~3.2k 仍有貢獻 |
+| StopSellCount | 37.85% | 退步 |
+| ActivityTag | **34.43%** | **改善 0.79%**，還原（業務解釋性） |
+| AvailableQuantity | 36.94% | 退步 |
+| AvailableQuantity + StopSellCount | 35.52% | 只差 +0.30%，聯合移除好於單獨 |
+
+### 關鍵發現
+
+**ActivityTag**：唯一改善 SMAPE 的實驗（35.22% → 34.43%）。根本原因：ActivityTag=3（體育競技）在暑期賽事帶來正向效應，但在 4 月（鐵人三項）效應為負，信號矛盾導致特徵有雜訊。移除後 Optuna 找到更乾淨的超參數路徑。決策：仍還原，保留業務解釋性。如未來有分月份的活動效應資料，可重新評估。
+
+**AvailableQuantity + StopSellCount 聯合移除**：各自單獨移除退步（36.94%、37.85%），聯合移除只差 0.30%（35.52%）。原因：Optuna 在更簡單特徵空間中選到更保守的 max_depth=3（基準 max_depth=6），正規化壓力增加，部分補償了特徵損失。
+
+### 結論
+13 特徵基準為目前最優配置。7 個移除實驗中只有 ActivityTag 帶來改善，但因業務解釋性考量而還原。特徵集維持不變。
