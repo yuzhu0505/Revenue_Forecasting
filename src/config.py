@@ -14,21 +14,28 @@ TEST_MONTHS = 3
 DROP_COLUMNS = [
     "ReservationCount", "RoomCount", "RoomNights", "HotelId",
     "WeekdayName", "HolidayName", "VocationName", "ActivityName",
+    "ActivityTag",
 ]
 
 CATEGORICAL_FEATURES = [
-    "WeekdayTag", "HolidayTag", "VocationTag", "ActivityTag",
-    "Month", "Day_Type",
+    "WeekdayTag", "VocationTag", "Month",
 ]
 
 CONTROLLABLE_FEATURES = [
-    "AverageRate", "MinimumRate", "MaximumRate", "StopSellCount", "AvailableQuantity",
+    "AverageRate", "MinimumRate", "MaximumRate",
 ]
 
-# WeekdayTag → Day_Type mapping
-# WeekdayTag: 1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri, 6=Sat, 7=Sun (需依實際資料確認)
-# Day_Type: 0=平日(Sun-Thu), 1=旺日(Fri), 2=假日(Sat)
-# 待 data_loader 確認 WeekdayTag 對應關係後由 feature_engineering 動態推算
+FEATURE_COLS = [
+    "Month", "WeekdayTag", "DayOfMonth",
+    "IsHoliday", "ConsecutiveHolidayDays",
+    "DaysUntilNextHoliday", "DaysSinceLastHoliday",
+    "VocationTag",
+    "IsActivity",
+    "AverageRate", "MinimumRate", "MaximumRate",
+    "Revenue_Lag364", "Revenue_Lag182",
+    "Revenue_Lag_Holiday_Pos", "Revenue_SameMonthWeekday_Avg",
+    "AverageRate_YoY_Ratio", "AverageRate_MonthRatio",
+]
 
 N_TRIALS = 50
 CV_N_SPLITS = 5
