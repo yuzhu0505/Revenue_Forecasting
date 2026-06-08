@@ -34,7 +34,7 @@ FEATURE_COLS = [
     "AverageRate", "MinimumRate", "MaximumRate",
     "Revenue_Lag364", "Revenue_Lag182",
     "Revenue_Lag_Holiday_Pos", "Revenue_SameMonthWeekday_Avg",
-    "AverageRate_YoY_Ratio", "AverageRate_MonthRatio",
+    "AverageRate_YoY_Ratio",
 ]
 
 N_TRIALS = 50
