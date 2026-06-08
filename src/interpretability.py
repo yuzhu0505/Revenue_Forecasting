@@ -37,7 +37,7 @@ def _setup_font():
 
 _setup_font()
 
-CONTROLLABLE = ["AverageRate", "MinimumRate", "MaximumRate", "StopSellCount", "AvailableQuantity"]
+CONTROLLABLE = ["AverageRate", "MinimumRate", "MaximumRate"]
 
 
 def _save(fig, path: Path, name: str):
@@ -63,7 +63,7 @@ def _expand_waterfall_xlim(fig, pct=0.3, predicted_value=None):
 
 def _get_explainer(model, model_name: str, X_background):
     raw = getattr(model, "model", model)
-    if model_name in ("XGBoost", "LightGBM", "CatBoost"):
+    if model_name in ("XGBoost", "LightGBM", "CatBoost", "RandomForest"):
         return shap.TreeExplainer(raw)
     return shap.Explainer(raw, X_background)
 
@@ -74,6 +74,9 @@ def run_shap_analysis(model, model_name: str, X_train: pd.DataFrame,
                        specific_dates: list = None):
     print(f"\n[SHAP] Running analysis for {model_name}...")
     shap_dir = figures_dir / "shap" / model_name
+    if shap_dir.exists():
+        for _old in shap_dir.glob("*.png"):
+            _old.unlink()
     shap_dir.mkdir(parents=True, exist_ok=True)
 
     explainer = _get_explainer(model, model_name, X_train)
@@ -91,7 +94,7 @@ def run_shap_analysis(model, model_name: str, X_train: pd.DataFrame,
     # --- 1. Beeswarm summary plot ---
     fig, ax = plt.subplots(figsize=(10, 7))
     shap.summary_plot(sv_train, X_train_display, feature_names=X_train_display.columns.tolist(),
-                      show=False, max_display=13)
+                      show=False, max_display=15)
     plt.title(f"[{model_name}] SHAP Summary Plot", fontsize=13)
     plt.tight_layout()
     _save(plt.gcf(), shap_dir, "shap_summary_beeswarm.png")
@@ -111,7 +114,7 @@ def run_shap_analysis(model, model_name: str, X_train: pd.DataFrame,
     for feat in CONTROLLABLE:
         if feat not in X_train_display.columns:
             continue
-        colour_feat = "HolidayTag" if "HolidayTag" in X_train_display.columns else "Day_Type"
+        colour_feat = "IsHoliday" if "IsHoliday" in X_train_display.columns else "WeekdayTag"
         fig, ax = plt.subplots(figsize=(8, 5))
         shap.dependence_plot(
             feat, sv_train, X_train_display,
@@ -123,18 +126,18 @@ def run_shap_analysis(model, model_name: str, X_train: pd.DataFrame,
         plt.tight_layout()
         _save(fig, shap_dir, f"shap_dependence_{feat}.png")
 
-    # --- 4. Interaction: AverageRate × Day_Type ---
-    if "AverageRate" in X_train_display.columns and "Day_Type" in X_train_display.columns:
+    # --- 4. Interaction: AverageRate × IsHoliday ---
+    if "AverageRate" in X_train_display.columns and "IsHoliday" in X_train_display.columns:
         fig, ax = plt.subplots(figsize=(8, 5))
         shap.dependence_plot(
             "AverageRate", sv_train, X_train_display,
-            interaction_index="Day_Type",
+            interaction_index="IsHoliday",
             ax=ax, show=False,
         )
-        ax.set_title(f"[{model_name}] SHAP: AverageRate × Day_Type", fontsize=12)
+        ax.set_title(f"[{model_name}] SHAP: AverageRate × IsHoliday", fontsize=12)
         ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda x, _: f"{x:,.0f}"))
         plt.tight_layout()
-        _save(fig, shap_dir, "shap_interaction_avgrate_daytype.png")
+        _save(fig, shap_dir, "shap_interaction_avgrate_isholiday.png")
 
     # --- 5. Waterfall plots for 3 representative days (test set) ---
     rev_vals = shap_values_test.base_values + sv.sum(axis=1)
@@ -195,8 +198,8 @@ def _export_pricing_insights(sv, X_data: pd.DataFrame, model_name: str, results_
     df["shap_AverageRate"] = sv[:, feat_idx]
     df["Revenue_pred_approx"] = sv.sum(axis=1)
 
-    # Group by Day_Type × HolidayTag
-    group_cols = [c for c in ["Day_Type", "HolidayTag"] if c in df.columns]
+    # Group by IsHoliday × WeekdayTag
+    group_cols = [c for c in ["IsHoliday", "WeekdayTag"] if c in df.columns]
     if not group_cols:
         return
 

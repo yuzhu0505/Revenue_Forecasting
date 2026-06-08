@@ -1,7 +1,6 @@
 import pandas as pd
 from src.config import DATA_PATH, TRAIN_START, DATA_END, DROP_COLUMNS
 
-
 def load_raw_data(path=None) -> pd.DataFrame:
     path = path or DATA_PATH
     df = pd.read_excel(path)
@@ -38,13 +37,16 @@ def fill_missing_dates(df: pd.DataFrame) -> pd.DataFrame:
         df["HotelId"] = df["HotelId"].ffill().bfill()
 
     # Tag 欄位（WeekdayTag 根據日期重新計算，其他 ffill）
-    df["WeekdayTag"] = df.index.dayofweek + 1  # 1=Mon ... 7=Sun
+    _day_map = {0: 0, 1: 0, 2: 0, 3: 0, 4: 2, 5: 3, 6: 1}
+    df["WeekdayTag"] = df.index.dayofweek.map(_day_map)
 
     tag_cols = ["HolidayTag", "VocationTag", "ActivityTag"]
     name_cols = ["WeekdayName", "HolidayName", "VocationName", "ActivityName"]
-    for col in tag_cols + name_cols:
+    for col in tag_cols:
         if col in df.columns:
             df[col] = df[col].ffill().fillna(0)
+    # name_cols: no ffill — preserve NaN so HolidayName.notna() correctly identifies holidays
+    # (ffill would pollute non-holiday days with the previous holiday's name)
 
     return df
 

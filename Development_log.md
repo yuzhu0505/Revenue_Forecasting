@@ -595,11 +595,12 @@ Log 空間訓練等價於最小化比例誤差（類似 SMAPE），加上正確�
 
 ## 目前最終成績（2026-06-08）
 
-| 模型 | MAE | RMSE | SMAPE | R² |
-|------|-----|------|-------|----|
-| **XGBoost** | **35,540** | **48,562** | **30.68%** | **0.5808** |
-| LightGBM | 46,385 | 60,074 | 36.99% | 0.3585 |
-| CatBoost | 未重訓（特徵集變更前為 36.44% / R²=0.383）| — | — | — |
+| 模型 | MAE | RMSE | SMAPE | R² | Train SMAPE | 備註 |
+|------|-----|------|-------|----|------------|------|
+| **XGBoost** | **35,540** | **48,562** | **30.68%** | **0.5808** | 32.92% | 最佳單模型 |
+| RandomForest | 38,788 | 53,348 | 32.90% | 0.4941 | 34.17% | 活動日 sample_weight=3 |
+| LightGBM | 46,385 | 60,074 | 34.72% | 0.4868 | 33.14% | ordinal 編碼（非 Fisher） |
+| CatBoost | 40,346 | 55,846 | 37.55% | 0.4456 | 21.01% | 嚴重過擬合（train/test差16.5%）|
 
 **特徵集（17 個）**：Month, WeekdayTag, DayOfMonth, IsHoliday, ConsecutiveHolidayDays, DaysUntilNextHoliday, DaysSinceLastHoliday, VocationTag, IsActivity, AverageRate, MinimumRate, MaximumRate, Revenue_Lag364, Revenue_Lag182, Revenue_Lag_Holiday_Pos, Revenue_SameMonthWeekday_Avg, AverageRate_YoY_Ratio
 
@@ -734,3 +735,85 @@ LightGBM 表現明顯遜於 XGBoost，推測與 Optuna 50 trials 在新特徵空
 - SMAPE 改善 **4.54 個百分點**（35.22% → 30.68%）
 - R² 提升 **0.121**（0.460 → 0.5808）
 - 主要驅動力：IsActivity 資料修正（~3.5%）> Revenue_Lag182 等新 lag 特徵 > AverageRate_YoY_Ratio
+
+---
+
+## Section 22：四模型公平比較 + N_TRIALS 實驗 + Ensemble（2026-06-08）
+
+### 22.1 LightGBM Fisher Optimal Split 修正
+
+**問題**：Section 21 的 LightGBM 結果（SMAPE=36.99%）是錯誤編碼導致的過擬合。原始 `encode_for_lgbm` 將類別欄位轉為 `pd.Categorical` 後，LightGBM 使用 `categorical_feature="auto"` 觸發 **Fisher Optimal Split**，對小 CV fold（約 270 天）等同 target encoding，造成 fold 內 memorization。
+
+**修正**：`encode_for_lgbm` 改為輸出 **ordinal integer codes**（`cat.codes`），並移除 `categorical_feature` hint，讓 LightGBM 將類別視為普通有序整數。
+
+**效果**：SMAPE 36.99% → **34.72%**，R² 0.3585 → **0.4868**。
+
+（這是 Section 9 舊 bug 的復發——當時已修過一次，但在特徵集重構時被 regression 回去。）
+
+### 22.2 四模型公平比較（17 特徵，N_TRIALS=50）
+
+以相同的 17 特徵集、50 trials Optuna，重新訓練全部四個模型：
+
+| 模型 | Train SMAPE | Test SMAPE | Test R² | Optuna 耗時 | Train/Test 差距 |
+|------|------------|-----------|---------|-----------|--------------|
+| **XGBoost** | 32.92% | **30.68%** | **0.5808** | ~82s | −2.2% |
+| RandomForest | 34.17% | 32.90% | 0.4941 | ~61s | −1.3% |
+| LightGBM | 33.14% | 34.72% | 0.4868 | ~52s | +1.6% |
+| CatBoost | **21.01%** | 37.55% | 0.4456 | ~4114s | **+16.5%（嚴重過擬合）** |
+
+**CatBoost 分析**：Train SMAPE 21.01% 對應幾乎完美的訓練擬合（R²=0.9387），但 Test SMAPE 37.55%。根本原因是 Ordered Statistics（CatBoost 的類別編碼）在長時間 Optuna 後找到 aggressive 超參數，對訓練集的高峰日完全記憶。這不是「更好的模型能力」，而是過擬合。
+
+### 22.3 N_TRIALS 擴充實驗
+
+測試增加 Optuna trial 數是否改善泛化：
+
+| 模型 | N_TRIALS | Test SMAPE | 結論 |
+|------|---------|-----------|------|
+| XGBoost | 50 | 30.68% | — |
+| XGBoost | 150 | 30.34% | 幾乎持平（差 0.34%，不顯著） |
+| LightGBM | 50 | 34.72% | — |
+| LightGBM | 200 | 36.25% | **退步 1.53%**，過擬合 |
+
+**結論**：增加 trials 對 XGBoost 幾乎無益（邊際遞減），對 LightGBM 反而使 Optuna 找到更 aggressive 的超參數而退步。維持 N_TRIALS=50。
+
+### 22.4 Ensemble 實驗
+
+已訓練四個模型，測試是否有加權組合能改善 XGBoost 單模型（30.68%/R²=0.5808）。
+
+**實驗 A：XGBoost + RF（OOF 找 w）**
+
+用 `run_ensemble.py`，TimeSeriesSplit 5 折 OOF 掃描 XGBoost 權重 w：
+
+- OOF 最優：w=1.00（純 XGBoost）——RF 在每個 CV fold 都弱於 XGBoost
+- 等權（w=0.50）：SMAPE=30.21%，R²=0.5714
+
+**實驗 B：XGBoost + RF + LightGBM（In-sample 找 w）**
+
+用 `run_ensemble3.py`，直接 load .pkl，訓練集 SMAPE 網格掃描（步長 0.05）：
+
+- In-sample 最優：w_xgb=0.70, w_rf=0.00, w_lgb=0.30（Train SMAPE=32.82%）
+- 套到 test：SMAPE=31.72%，R²=0.5740（比純 XGB 差）
+- 等權 1/3：SMAPE=31.09%，R²=0.5793（比純 XGB 差）
+
+**In-sample 找 w 的偏差**：RF 在訓練集上偏差較大，被掃描排除（w_rf=0）；LGB 在訓練集有局部補充，但泛化後反而增加噪聲。
+
+**實驗 C：XGBoost + LightGBM + CatBoost（In-sample 找 w）**
+
+- In-sample 最優：**w_cat=1.00**（純 CatBoost，Train SMAPE=21.01%）
+- 套到 test：SMAPE=37.55%（最差，完全崩潰）
+- 等權 1/3：SMAPE=32.47%（比純 XGB 差）
+
+**CatBoost 的陷阱**：其訓練 SMAPE 僅 21.01%，In-sample 掃描被徹底引導到純 CatBoost。這是 in-sample 找 w 遇到嚴重過擬合模型的極端案例——優化器被記憶能力騙了。
+
+**Ensemble 彙整**：
+
+| 組合 | Test SMAPE | Test R² |
+|------|-----------|---------|
+| **純 XGBoost** | **30.68%** | **0.5808** |
+| 等權 XGB+RF | 30.21% | 0.5714 |
+| 等權 XGB+RF+LGB | 31.09% | 0.5793 |
+| In-sample 最優 XGB+RF+LGB | 31.72% | 0.5740 |
+| 等權 XGB+LGB+CAT | 32.47% | 0.5711 |
+| In-sample 最優 XGB+LGB+CAT | 37.55% | 0.4456 |
+
+**結論**：所有 ensemble 組合在 R² 上均不如純 XGBoost。等權 XGB+RF 有 0.47% SMAPE 優勢，但 R² 損失 0.0094（高峰預測能力下降）。**純 XGBoost 仍是最佳選擇**。RF 和 LGB 的誤差模式與 XGBoost 高度重疊而非互補；CatBoost 的過擬合使其在 ensemble 中形成誤導。
