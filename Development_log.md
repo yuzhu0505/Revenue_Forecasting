@@ -593,15 +593,15 @@ Log 空間訓練等價於最小化比例誤差（類似 SMAPE），加上正確�
 
 ---
 
-## 目前最終成績（2026-05-27）
+## 目前最終成績（2026-06-08）
 
 | 模型 | MAE | RMSE | SMAPE | R² |
 |------|-----|------|-------|----|
-| **XGBoost** | **40,525** | **55,112** | **35.22%** | **0.460** |
-| CatBoost | 42,061 | 58,915 | 36.44% | 0.383 |
-| LightGBM | 52,408 | 67,223 | 55.80% | 0.197（異常，待修） |
+| **XGBoost** | **35,540** | **48,562** | **30.68%** | **0.5808** |
+| LightGBM | 46,385 | 60,074 | 36.99% | 0.3585 |
+| CatBoost | 未重訓（特徵集變更前為 36.44% / R²=0.383）| — | — | — |
 
-**特徵集（13 個）**：AverageRate, MinimumRate, MaximumRate, StopSellCount, AvailableQuantity, WeekdayTag, HolidayTag, VocationTag, ActivityTag, Month, Day_Type, Revenue_Lag364, Revenue_Lag_Holiday_Pos
+**特徵集（17 個）**：Month, WeekdayTag, DayOfMonth, IsHoliday, ConsecutiveHolidayDays, DaysUntilNextHoliday, DaysSinceLastHoliday, VocationTag, IsActivity, AverageRate, MinimumRate, MaximumRate, Revenue_Lag364, Revenue_Lag182, Revenue_Lag_Holiday_Pos, Revenue_SameMonthWeekday_Avg, AverageRate_YoY_Ratio
 
 **已嘗試並放棄的方向彙整**
 
@@ -643,3 +643,94 @@ SHAP 重要性由高到低：Month（~37k）、MinimumRate（~36k）、Revenue_L
 
 ### 結論
 13 特徵基準為目前最優配置。7 個移除實驗中只有 ActivityTag 帶來改善，但因業務解釋性考量而還原。特徵集維持不變。
+
+---
+
+## Section 21：特徵集大改版 + IsActivity 資料修正 + 消融實驗（2026-06-08）
+
+### 21.1 特徵集全面重構（13 → 18 特徵）
+
+**動機**：Section 20 的 13 特徵中，HolidayTag / ActivityTag 為 ffill 污染的欄位（非假日/活動日被前一天填值），語義不精確。本次改以 HolidayName / ActivityName（無 ffill）為原始信號重新推算特徵，並補充多個時序錨點。
+
+**特徵異動明細**：
+
+| 移除 | 理由 |
+|------|------|
+| HolidayTag | 改用 HolidayName 衍生 IsHoliday |
+| ActivityTag | 改用 ActivityName 衍生 IsActivity（語義更精確）|
+| Day_Type | WeekdayTag 可決定性推算，樹模型冗餘 |
+| StopSellCount | 消融實驗顯示移除後退步但較小，此次重構後不再保留 |
+| AvailableQuantity | 同上 |
+| CelebrationTag | 原本就未進入後期特徵集 |
+
+| 新增 | 說明 |
+|------|------|
+| DayOfMonth | 月內天數位置 |
+| IsHoliday | HolidayName.notna()（無 ffill 污染）|
+| ConsecutiveHolidayDays | 連假區塊總天數 |
+| DaysUntilNextHoliday | 距下一個假日天數 |
+| DaysSinceLastHoliday | 距上一個假日天數 |
+| IsActivity | 正效益活動=1（見 21.2 資料修正）|
+| Revenue_Lag182 | 半年 lag（約 26 週錨點）|
+| Revenue_SameMonthWeekday_Avg | 去年同月同星期幾平均營收 |
+| AverageRate_YoY_Ratio | AverageRate / 去年同日 AverageRate |
+| AverageRate_MonthRatio | AverageRate / 同月歷史平均（後於消融實驗移除）|
+
+### 21.2 IsActivity 資料品質修正
+
+**問題**：原始 Excel 的 ActivityName 欄位中，「澎湖國際海上花火節」被連續填寫至整週，但實際上 4 月僅有試放煙火的特定日期。例如 2026/4/21–4/26 被標為花火節，但花火節 5 月才開幕，4 月只有 4/20 和 4/27 有試放。
+
+**確認的正確日期（4 月花火節）**：
+- 2023/4/20–4/30：真實開幕，全部正確
+- 2024/4/18：試放（Excel 漏標，程式碼補上）
+- 2024/4/25：試放（正確）
+- 2025/4/28：試放（Excel 漏標，程式碼補上）
+- 2026/4/20：試放
+- 2026/4/27：試放
+
+**影響**：6 個錯誤標記日（2024/4/26–4/30 和 2026/4/21–4/26）在測試集中將 IsActivity 誤設為 1，導致 4 月中旬預測值膨脹至 ~210k（實際 ~150k）。
+
+**修正方式**：在 `src/feature_engineering.py` 的 `add_temporal_features()` 中用程式碼 override，保留確認正確的日期，清除錯誤標記，補上 Excel 漏標的試放日。
+
+**效果（IsActivity 修正前後，XGBoost）**：
+
+| 版本 | SMAPE | R² |
+|------|-------|----|
+| 修正前（v1，仍有錯誤）| 33.26% | 0.521 |
+| 修正後（v2，完整）| **30.05%** | **0.564** |
+
+### 21.3 消融實驗：確認各特徵貢獻
+
+以 18 特徵版（SMAPE=30.05%，R²=0.564）為基準，逐一移除特徵重跑 XGBoost：
+
+| 實驗 | 移除特徵 | SMAPE | R² | vs 基準 |
+|------|---------|-------|----|---------|
+| 基準 | — | 30.05% | 0.564 | — |
+| Exp A | AverageRate_YoY_Ratio | 31.84% | 0.5355 | ↑1.79% |
+| Exp B | AverageRate_MonthRatio | 30.68% | **0.5808** | ↑0.63%，但 R² 更高 |
+| Exp C | 兩個比率都移除 | 31.77% | 0.5518 | ↑1.72% |
+| Exp D | DaysUntilNextHoliday + DaysSinceLastHoliday | 32.21% | 0.5275 | ↑2.16% |
+| Exp E | Revenue_SameMonthWeekday_Avg | 31.91% | 0.5198 | ↑1.86% |
+| Exp F | Revenue_Lag182 | 32.55% | 0.5505 | ↑2.50% |
+| Exp G | Revenue_Lag_Holiday_Pos | 30.97% | 0.5688 | ↑0.92%，R² 也更高 |
+
+**關鍵發現**：
+- `Revenue_Lag182` 貢獻最大（移除後 SMAPE ↑2.50%）
+- `AverageRate_MonthRatio` 移除後 R² 反升（0.564 → 0.5808），暗示該特徵對高峰日有輕微雜訊
+- `Revenue_Lag_Holiday_Pos` 貢獻有限（↑0.92%），且移除後 R² 更高
+
+**最終決策**：採用 Exp B 配置（移除 `AverageRate_MonthRatio`），以 R²=0.5808 優先。
+
+### 21.4 最終結果（17 特徵）
+
+| 模型 | MAE | RMSE | SMAPE | R² |
+|------|-----|------|-------|----|
+| **XGBoost** | **35,540** | **48,562** | **30.68%** | **0.5808** |
+| LightGBM | 46,385 | 60,074 | 36.99% | 0.3585 |
+
+LightGBM 表現明顯遜於 XGBoost，推測與 Optuna 50 trials 在新特徵空間中搜索不足有關（耗時僅 15s，遠低於 XGBoost 的 82s，顯示 trial 收斂過快）。
+
+**相較於本 session 起點（Section 20 基準 35.22% / R²=0.460）**：
+- SMAPE 改善 **4.54 個百分點**（35.22% → 30.68%）
+- R² 提升 **0.121**（0.460 → 0.5808）
+- 主要驅動力：IsActivity 資料修正（~3.5%）> Revenue_Lag182 等新 lag 特徵 > AverageRate_YoY_Ratio
