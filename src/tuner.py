@@ -23,19 +23,16 @@ def _xgboost_space(trial):
 
 def _lgbm_space(trial):
     return {
-        "n_estimators": trial.suggest_int("n_estimators", 100, 500),
-        "max_depth": trial.suggest_int("max_depth", 3, 7),
-        # Tightened: leaf-wise growth; 31 leaves on ~1,300 samples is already very expressive
-        "num_leaves": trial.suggest_int("num_leaves", 15, 31),
-        "learning_rate": trial.suggest_float("learning_rate", 1e-3, 0.2, log=True),
-        "subsample": trial.suggest_float("subsample", 0.5, 1.0),
-        "colsample_bytree": trial.suggest_float("colsample_bytree", 0.5, 1.0),
-        # Raised floor: each leaf must cover at least 50 samples to prevent memorisation
-        "min_child_samples": trial.suggest_int("min_child_samples", 50, 200),
-        # min_split_gain prunes splits that don't improve the objective meaningfully
-        "min_split_gain": trial.suggest_float("min_split_gain", 0.0, 2.0),
-        "reg_alpha": trial.suggest_float("reg_alpha", 1e-4, 10.0, log=True),
-        "reg_lambda": trial.suggest_float("reg_lambda", 1e-4, 10.0, log=True),
+        "n_estimators":      trial.suggest_int("n_estimators", 100, 1000),
+        "max_depth":         trial.suggest_int("max_depth", 3, 10),
+        "num_leaves":        trial.suggest_int("num_leaves", 15, 63),
+        "learning_rate":     trial.suggest_float("learning_rate", 1e-3, 0.3, log=True),
+        "subsample":         trial.suggest_float("subsample", 0.5, 1.0),
+        "colsample_bytree":  trial.suggest_float("colsample_bytree", 0.5, 1.0),
+        "min_child_samples": trial.suggest_int("min_child_samples", 20, 150),
+        "min_split_gain":    trial.suggest_float("min_split_gain", 0.0, 2.0),
+        "reg_alpha":         trial.suggest_float("reg_alpha", 1e-4, 10.0, log=True),
+        "reg_lambda":        trial.suggest_float("reg_lambda", 1e-4, 10.0, log=True),
     }
 
 
@@ -50,15 +47,26 @@ def _catboost_space(trial):
     }
 
 
+def _rf_space(trial):
+    return {
+        "n_estimators":      trial.suggest_int("n_estimators", 200, 800),
+        "max_depth":         trial.suggest_int("max_depth", 5, 30),
+        "max_features":      trial.suggest_float("max_features", 0.3, 1.0),
+        "min_samples_leaf":  trial.suggest_int("min_samples_leaf", 1, 20),
+        "min_samples_split": trial.suggest_int("min_samples_split", 2, 20),
+    }
+
+
 PARAM_SPACES = {
-    "XGBoost": _xgboost_space,
-    "LightGBM": _lgbm_space,
-    "CatBoost": _catboost_space,
+    "XGBoost":      _xgboost_space,
+    "LightGBM":     _lgbm_space,
+    "CatBoost":     _catboost_space,
+    "RandomForest": _rf_space,
 }
 
 
 def tune_model(model_class, model_name: str, X_train, y_train,
-               n_trials: int = N_TRIALS) -> tuple:
+               n_trials: int = N_TRIALS, seed: int = RANDOM_STATE) -> tuple:
     param_fn = PARAM_SPACES[model_name]
     tscv = TimeSeriesSplit(n_splits=CV_N_SPLITS)
 
@@ -74,13 +82,17 @@ def tune_model(model_class, model_name: str, X_train, y_train,
             m = model_class(params=params)
             m.fit(X_tr, y_tr)
             preds = m.predict(X_val)
-            rmse = np.sqrt(mean_squared_error(y_val, preds))
+            if model_name == "RandomForest" and "IsHoliday" in X_val.columns:
+                w = np.where(X_val["IsHoliday"].values == 1, 3.0, 1.0)
+                rmse = np.sqrt(np.mean(w * (np.array(y_val) - preds) ** 2))
+            else:
+                rmse = np.sqrt(mean_squared_error(y_val, preds))
             fold_rmses.append(rmse)
         return np.mean(fold_rmses)
 
     study = optuna.create_study(
         direction="minimize",
-        sampler=optuna.samplers.TPESampler(seed=RANDOM_STATE),
+        sampler=optuna.samplers.TPESampler(seed=seed),
     )
     start = time.time()
     study.optimize(objective, n_trials=n_trials, show_progress_bar=True)

@@ -5,6 +5,7 @@
 import sys
 import io
 import warnings
+import numpy as np
 import pandas as pd
 from dateutil.relativedelta import relativedelta
 
@@ -12,15 +13,16 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="repla
 sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
 warnings.filterwarnings("ignore")
 
-from src.config import DATA_END, N_TRIALS, FIGURES_DIR, MODELS_DIR, RESULTS_DIR
+from src.config import DATA_END, N_TRIALS, RANDOM_STATE, FIGURES_DIR, MODELS_DIR, RESULTS_DIR, FEATURE_COLS
 from src.data_loader import load_and_prepare
 from src.feature_engineering import (
     add_temporal_features, encode_for_xgboost,
-    encode_for_lgbm, encode_for_catboost,
+    encode_for_lgbm, encode_for_catboost, encode_for_rf,
 )
 from src.models.xgboost_model import XGBoostModel
 from src.models.lgbm_model import LGBMModel
 from src.models.catboost_model import CatBoostModel
+from src.models.rf_model import RandomForestModel
 from src.tuner import tune_model
 from src.evaluator import evaluate, build_comparison_table
 from src.visualizer import (
@@ -30,16 +32,17 @@ from src.visualizer import (
 from src.interpretability import run_shap_analysis
 
 MODEL_MAP = {
-    "XGBoost": (XGBoostModel, encode_for_xgboost),
-    "LightGBM": (LGBMModel, encode_for_lgbm),
-    "CatBoost": (CatBoostModel, encode_for_catboost),
+    "XGBoost":      (XGBoostModel,      encode_for_xgboost),
+    "LightGBM":     (LGBMModel,         encode_for_lgbm),
+    "CatBoost":     (CatBoostModel,     encode_for_catboost),
+    "RandomForest": (RandomForestModel, encode_for_rf),
 }
 
 for d in [FIGURES_DIR, MODELS_DIR, RESULTS_DIR]:
     d.mkdir(parents=True, exist_ok=True)
 
 
-def main(target_model: str):
+def main(target_model: str, n_trials: int = N_TRIALS, seed: int = RANDOM_STATE):
     assert target_model in MODEL_MAP, f"Unknown model: {target_model}"
     model_class, encode_fn = MODEL_MAP[target_model]
 
@@ -52,27 +55,37 @@ def main(target_model: str):
     y_train = train_df["Revenue"]
     y_test = test_df["Revenue"]
 
-    # 編碼
-    if target_model == "XGBoost":
-        X_tr, enc = encode_fn(train_df.drop(columns=["Revenue"]), fit=True)
-        X_te, _ = encode_fn(test_df.drop(columns=["Revenue"]), encoder=enc, fit=False)
-    elif target_model == "LightGBM":
-        X_tr, enc = encode_fn(train_df.drop(columns=["Revenue"]), fit=True)
-        X_te, _ = encode_fn(test_df.drop(columns=["Revenue"]), encoder=enc, fit=False)
+    # 編碼（只取 FEATURE_COLS 定義的特徵）
+    feat_cols = [c for c in FEATURE_COLS if c in train_df.columns]
+    # 計算 sample_weight（XGBoost/RF：活動日 3x，其他模型不加權）
+    _sw = (
+        np.where(train_df["IsActivity"].values == 1, 3.0, 1.0)
+        if "IsActivity" in train_df.columns else None
+    )
+
+    if target_model in ("XGBoost", "LightGBM"):
+        X_tr, enc = encode_fn(train_df[feat_cols], fit=True)
+        X_te, _ = encode_fn(test_df[feat_cols], encoder=enc, fit=False)
+    elif target_model == "RandomForest":
+        X_tr = encode_fn(train_df[feat_cols])   # encode_for_rf drops IsActivity
+        X_te = encode_fn(test_df[feat_cols])
     else:  # CatBoost
-        X_tr = encode_fn(train_df.drop(columns=["Revenue"]))
-        X_te = encode_fn(test_df.drop(columns=["Revenue"]))
+        X_tr = encode_fn(train_df[feat_cols])
+        X_te = encode_fn(test_df[feat_cols])
 
     # 調參 + 訓練
     print(f"\n{'='*60}\n訓練：{target_model}\n{'='*60}")
     best_params, study, tune_time = tune_model(
-        model_class, target_model, X_tr, y_train, n_trials=N_TRIALS
+        model_class, target_model, X_tr, y_train, n_trials=n_trials, seed=seed
     )
     print(f"Optuna 完成，最佳 CV RMSE: {study.best_value:,.0f}，耗時: {tune_time:.1f}s")
     print(f"最佳參數: {best_params}")
 
     model = model_class(params=best_params)
-    model.fit(X_tr, y_train)
+    if target_model == "RandomForest" and _sw is not None:
+        model.fit(X_tr, y_train, sample_weight=_sw)
+    else:
+        model.fit(X_tr, y_train)
     model.save(MODELS_DIR / f"{target_model}_best.pkl")
 
     train_preds = model.predict(X_tr)
@@ -106,7 +119,7 @@ def main(target_model: str):
             "R2": test_metrics["R2"],
             "Zero_Days": test_metrics["Zero_Days"],
             "Training_Time_s": round(tune_time, 2),
-            "Optuna_Trials": N_TRIALS,
+            "Optuna_Trials": n_trials,
         }
         existing.to_csv(csv_path)
         print(f"\n比較表格已更新：\n{existing.to_string()}")
@@ -119,4 +132,6 @@ def main(target_model: str):
 
 if __name__ == "__main__":
     target = sys.argv[1] if len(sys.argv) > 1 else "LightGBM"
-    main(target)
+    trials = int(sys.argv[2]) if len(sys.argv) > 2 else N_TRIALS
+    _seed = int(sys.argv[3]) if len(sys.argv) > 3 else RANDOM_STATE
+    main(target, n_trials=trials, seed=_seed)

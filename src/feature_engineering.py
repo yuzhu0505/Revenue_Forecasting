@@ -214,7 +214,7 @@ def encode_for_xgboost(df: pd.DataFrame, encoder=None, fit: bool = True):
 
 
 def encode_for_lgbm(df: pd.DataFrame, encoder=None, fit: bool = True):
-    """LightGBM native categorical: pd.Categorical dtype + categorical_feature='auto' in fit."""
+    """LightGBM ordinal: categories → integer codes, no categorical_feature hint."""
     df = df.copy()
     cat_cols = [c for c in CATEGORICAL_FEATURES if c in df.columns]
     if fit:
@@ -223,10 +223,11 @@ def encode_for_lgbm(df: pd.DataFrame, encoder=None, fit: bool = True):
             if not hasattr(df[col], "cat"):
                 df[col] = pd.Categorical(df[col])
             cats_dict[col] = df[col].cat.categories
+            df[col] = df[col].cat.codes
         return df, cats_dict
     else:
         for col in cat_cols:
-            df[col] = pd.Categorical(df[col], categories=encoder[col])
+            df[col] = pd.Categorical(df[col], categories=encoder[col]).codes
         return df, encoder
 
 
