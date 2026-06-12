@@ -72,6 +72,28 @@ def _get_activity_name_series(df: pd.DataFrame) -> pd.Series:
     return raw["ActivityName"].reindex(df.index)
 
 
+_ACTIVITY_CALENDAR_CACHE = None
+
+
+def _load_activity_calendar() -> dict:
+    """從 activity_by_year 檔案建立 {date: set(activity_names)}，懶載入並快取。"""
+    global _ACTIVITY_CALENDAR_CACHE
+    if _ACTIVITY_CALENDAR_CACHE is not None:
+        return _ACTIVITY_CALENDAR_CACHE
+    from src.config import BASE_DIR
+    path = BASE_DIR / "activity_by_year 以此為主.xlsx"
+    if not path.exists():
+        _ACTIVITY_CALENDAR_CACHE = {}
+        return _ACTIVITY_CALENDAR_CACHE
+    df = pd.read_excel(path)
+    cal: dict = {}
+    for _, r in df.iterrows():
+        for d in pd.date_range(r["start_date"], r["end_date"]):
+            cal.setdefault(d, set()).add(r["activity_name"])
+    _ACTIVITY_CALENDAR_CACHE = cal
+    return cal
+
+
 def _get_holiday_name_series(df: pd.DataFrame) -> pd.Series:
     """取得 HolidayName（不含 ffill 污染）。
 
@@ -102,22 +124,22 @@ def add_temporal_features(df: pd.DataFrame) -> pd.DataFrame:
     # --- IsActivity（顯著正效益活動=1，負效益活動與無活動=0）---
     activity_name_s = _get_activity_name_series(df)
     activity_name_s = activity_name_s.copy()
-    # Step 1: 補上 Excel 漏標的試放日
+    # 補上 Excel 漏標的試放日
     _MISSING_TRIAL_DATES = [
-        pd.Timestamp("2024-04-18"),  # 2024 試放（Excel 未標）
-        pd.Timestamp("2025-04-28"),  # 2025 試放（Excel 未標）
+        pd.Timestamp("2024-04-18"),
+        pd.Timestamp("2025-04-28"),
     ]
     for d in _MISSING_TRIAL_DATES:
         if d in activity_name_s.index:
             activity_name_s.loc[d] = "澎湖國際海上花火節"
-    # Step 2: 清除 4 月中錯誤的花火節標記，保留確認正確的日期
+    # 清除 4 月中錯誤的花火節標記，保留確認正確的日期
     _KEEP_APRIL_FIREWORKS = pd.DatetimeIndex([
-        *pd.date_range("2023-04-20", "2023-04-30"),  # 2023 真實開幕
-        pd.Timestamp("2024-04-18"),                   # 2024 試放
-        pd.Timestamp("2024-04-25"),                   # 2024 試放
-        pd.Timestamp("2025-04-28"),                   # 2025 試放
-        pd.Timestamp("2026-04-20"),                   # 2026 試放
-        pd.Timestamp("2026-04-27"),                   # 2026 試放
+        *pd.date_range("2023-04-20", "2023-04-30"),
+        pd.Timestamp("2024-04-18"),
+        pd.Timestamp("2024-04-25"),
+        pd.Timestamp("2025-04-28"),
+        pd.Timestamp("2026-04-20"),
+        pd.Timestamp("2026-04-27"),
     ])
     _wrong = (
         activity_name_s.eq("澎湖國際海上花火節") &
@@ -128,11 +150,10 @@ def add_temporal_features(df: pd.DataFrame) -> pd.DataFrame:
     _POSITIVE_ACTIVITIES = {
         "澎湖縣演藝廳春節公演",
         "澎湖國際海上花火節",
-        "七美星空音樂晚會",
-        "元宵乞龜活動",
         "春之賞鷗季",
-        "澎湖夏日花火大會",
+        "夏之石滬季（吉貝）",
         "澎湖國際鐵人三項賽",
+        "七美星空音樂晚會",
     }
     df["IsActivity"] = activity_name_s.isin(_POSITIVE_ACTIVITIES).astype(int)
 

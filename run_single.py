@@ -84,6 +84,8 @@ def main(target_model: str, n_trials: int = N_TRIALS, seed: int = RANDOM_STATE):
     model = model_class(params=best_params)
     if target_model == "RandomForest" and _sw is not None:
         model.fit(X_tr, y_train, sample_weight=_sw)
+    elif target_model == "CatBoost":
+        model.fit(X_tr, y_train)
     else:
         model.fit(X_tr, y_train)
     model.save(MODELS_DIR / f"{target_model}_best.pkl")

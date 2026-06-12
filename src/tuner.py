@@ -40,7 +40,7 @@ def _catboost_space(trial):
     return {
         "iterations": trial.suggest_int("iterations", 100, 1000),
         "depth": trial.suggest_int("depth", 4, 10),
-        "learning_rate": trial.suggest_float("learning_rate", 1e-3, 0.3, log=True),
+        "learning_rate": trial.suggest_float("learning_rate", 1e-3, 0.1, log=True),
         "l2_leaf_reg": trial.suggest_float("l2_leaf_reg", 1e-8, 10.0, log=True),
         "bagging_temperature": trial.suggest_float("bagging_temperature", 0.0, 1.0),
         "min_data_in_leaf": trial.suggest_int("min_data_in_leaf", 1, 50),
@@ -80,7 +80,10 @@ def tune_model(model_class, model_name: str, X_train, y_train,
             y_val = y_train.iloc[val_idx]
 
             m = model_class(params=params)
-            m.fit(X_tr, y_tr)
+            if model_name == "CatBoost":
+                m.fit(X_tr, y_tr, eval_set=(X_val, y_val))
+            else:
+                m.fit(X_tr, y_tr)
             preds = m.predict(X_val)
             if model_name == "RandomForest" and "IsHoliday" in X_val.columns:
                 w = np.where(X_val["IsHoliday"].values == 1, 3.0, 1.0)
