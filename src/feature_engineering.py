@@ -125,6 +125,15 @@ def _get_activity_name_series(df: pd.DataFrame) -> pd.Series:
     return raw["ActivityName"].reindex(df.index)
 
 
+_POSITIVE_ACTIVITIES = {
+    "澎湖縣演藝廳春節公演",
+    "澎湖國際海上花火節",
+    "春之賞鷗季",
+    "夏之石滬季（吉貝）",
+    "澎湖國際鐵人三項賽",
+    "七美星空音樂晚會",
+}
+
 _ACTIVITY_CALENDAR_CACHE = None
 
 
@@ -200,14 +209,6 @@ def add_temporal_features(df: pd.DataFrame) -> pd.DataFrame:
         ~activity_name_s.index.isin(_KEEP_APRIL_FIREWORKS)
     )
     activity_name_s[_wrong] = pd.NA
-    _POSITIVE_ACTIVITIES = {
-        "澎湖縣演藝廳春節公演",
-        "澎湖國際海上花火節",
-        "春之賞鷗季",
-        "夏之石滬季（吉貝）",
-        "澎湖國際鐵人三項賽",
-        "七美星空音樂晚會",
-    }
     df["IsActivity"] = activity_name_s.isin(_POSITIVE_ACTIVITIES).astype(int)
 
     # ConsecutiveHolidayDays：連假區塊總天數（非假日=0）
