@@ -61,6 +61,59 @@ def _build_holiday_aligned_lag(df: pd.DataFrame, holiday_name_s: pd.Series) -> p
     return pd.Series(preds, index=df.index, name="Revenue_Lag_Holiday_Pos")
 
 
+def _build_holiday_aligned_lag_rate(df: pd.DataFrame, holiday_name_s: pd.Series) -> pd.Series:
+    """假日→去年同名假日同位置的 AverageRate；非假日→AverageRate.shift(364)。"""
+    lag364 = df["AverageRate"].shift(364)
+    is_holiday_s = holiday_name_s.notna() & (holiday_name_s != 0)
+
+    hdays = df[is_holiday_s].copy().sort_index()
+    if len(hdays) == 0:
+        return lag364.rename("AverageRate_Lag_Holiday_Pos")
+
+    hdays["_hname"] = holiday_name_s.reindex(hdays.index)
+
+    diff_days = pd.Series(hdays.index).diff().dt.days.fillna(2).values
+    name_shift = hdays["_hname"].ne(hdays["_hname"].shift().fillna("")).values
+    hdays["_block"] = np.cumsum((diff_days > 1) | name_shift)
+    block_max_yr = {bid: grp.index.year.max()
+                    for bid, grp in hdays.groupby("_block")}
+    hdays["_yr"] = hdays["_block"].map(block_max_yr)
+
+    holiday_ref: dict = {}
+    for (hname, yr), grp in hdays.groupby(["_hname", "_yr"]):
+        if pd.isna(hname):
+            continue
+        for pos, date in enumerate(sorted(grp.index)):
+            holiday_ref[(hname, yr, pos)] = date
+
+    hdays_map: dict = defaultdict(list)
+    for (hname, yr, pos), date in holiday_ref.items():
+        hdays_map[(hname, yr)].append(date)
+    for k in hdays_map:
+        hdays_map[k].sort()
+
+    date_to_yr = dict(zip(hdays.index, hdays["_yr"]))
+    rate_s = df["AverageRate"]
+
+    preds = []
+    for date in df.index:
+        hname = holiday_name_s.loc[date] if date in holiday_name_s.index else pd.NA
+        lag = lag364.loc[date] if date in lag364.index else np.nan
+
+        if not pd.isna(hname) and hname != 0 and date in date_to_yr:
+            yr = date_to_yr[date]
+            days = hdays_map.get((hname, yr), [])
+            if date in days:
+                pos = days.index(date)
+                ref = holiday_ref.get((hname, yr - 1, pos))
+                if ref is not None and ref in rate_s.index:
+                    preds.append(rate_s[ref])
+                    continue
+        preds.append(lag)
+
+    return pd.Series(preds, index=df.index, name="AverageRate_Lag_Holiday_Pos")
+
+
 def _get_activity_name_series(df: pd.DataFrame) -> pd.Series:
     """取得 ActivityName（不含 ffill 污染，NaN = 無活動）。"""
     if "ActivityName" in df.columns:
@@ -191,6 +244,8 @@ def add_temporal_features(df: pd.DataFrame) -> pd.DataFrame:
     df["Revenue_Lag_Holiday_Pos"] = _build_holiday_aligned_lag(df, holiday_name_s)
     df["AverageRate_Lag364"] = df["AverageRate"].shift(364)
     df["AverageRate_YoY_Ratio"] = df["AverageRate"] / df["AverageRate_Lag364"].replace(0, np.nan)
+    df["AverageRate_Lag_Holiday_Pos"] = _build_holiday_aligned_lag_rate(df, holiday_name_s)
+    df["AverageRate_Holiday_Pos_Ratio"] = df["AverageRate"] / df["AverageRate_Lag_Holiday_Pos"].replace(0, np.nan)
     month_avg_rate = df.groupby(df.index.month)["AverageRate"].transform("mean")
     df["AverageRate_MonthRatio"] = df["AverageRate"] / month_avg_rate.replace(0, np.nan)
 

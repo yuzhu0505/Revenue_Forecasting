@@ -32,6 +32,7 @@ FEATURE_COLS = [
     "VocationTag",
     "IsActivity",
     "AverageRate", "MinimumRate", "MaximumRate",
+    "StopSellCount",
     "Revenue_Lag364", "Revenue_Lag182",
     "Revenue_Lag_Holiday_Pos", "Revenue_SameMonthWeekday_Avg",
     "AverageRate_YoY_Ratio",
