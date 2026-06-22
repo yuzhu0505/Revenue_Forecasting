@@ -82,6 +82,9 @@ def tune_model(model_class, model_name: str, X_train, y_train,
             m = model_class(params=params)
             if model_name == "CatBoost":
                 m.fit(X_tr, y_tr, eval_set=(X_val, y_val))
+            elif model_name == "LightGBM":
+                cat_cols = [c for c in CATEGORICAL_FEATURES if c in X_tr.columns]
+                m.fit(X_tr, y_tr, categorical_feature=cat_cols)
             else:
                 m.fit(X_tr, y_tr)
             preds = m.predict(X_val)

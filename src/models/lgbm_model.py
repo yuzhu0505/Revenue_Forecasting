@@ -5,7 +5,8 @@ from src.models.base_model import BaseModel
 
 
 class LGBMModel(BaseModel):
-    def fit(self, X: pd.DataFrame, y: pd.Series, sample_weight=None) -> "LGBMModel":
+    def fit(self, X: pd.DataFrame, y: pd.Series, sample_weight=None,
+            categorical_feature=None) -> "LGBMModel":
         self.feature_names = list(X.columns)
         self.model = LGBMRegressor(
             random_state=42,
@@ -13,7 +14,10 @@ class LGBMModel(BaseModel):
             verbose=-1,
             **self.params,
         )
-        self.model.fit(X, y, sample_weight=sample_weight)
+        fit_kwargs = {}
+        if categorical_feature:
+            fit_kwargs["categorical_feature"] = categorical_feature
+        self.model.fit(X, y, sample_weight=sample_weight, **fit_kwargs)
         return self
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:

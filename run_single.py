@@ -86,6 +86,9 @@ def main(target_model: str, n_trials: int = N_TRIALS, seed: int = RANDOM_STATE):
         model.fit(X_tr, y_train, sample_weight=_sw)
     elif target_model == "CatBoost":
         model.fit(X_tr, y_train)
+    elif target_model == "LightGBM":
+        cat_cols = enc.get("_cat_cols", [])
+        model.fit(X_tr, y_train, categorical_feature=cat_cols)
     else:
         model.fit(X_tr, y_train)
     model.save(MODELS_DIR / f"{target_model}_best.pkl")

@@ -291,11 +291,11 @@ def encode_for_xgboost(df: pd.DataFrame, encoder=None, fit: bool = True):
 
 
 def encode_for_lgbm(df: pd.DataFrame, encoder=None, fit: bool = True):
-    """LightGBM ordinal: categories → integer codes, no categorical_feature hint."""
+    """LightGBM: categories → integer codes + 記錄 _cat_cols 供 categorical_feature= 使用。"""
     df = df.copy()
     cat_cols = [c for c in CATEGORICAL_FEATURES if c in df.columns]
     if fit:
-        cats_dict = {}
+        cats_dict = {"_cat_cols": cat_cols}
         for col in cat_cols:
             if not hasattr(df[col], "cat"):
                 df[col] = pd.Categorical(df[col])
@@ -309,9 +309,8 @@ def encode_for_lgbm(df: pd.DataFrame, encoder=None, fit: bool = True):
 
 
 def encode_for_rf(df: pd.DataFrame) -> pd.DataFrame:
-    """RF: pd.Categorical → int codes，NaN → 0（RF 不吃 NaN）
-    IsActivity 對 RF 是雜訊（信號太弱），排除在外。"""
-    df = df.drop(columns=["IsActivity"], errors="ignore").copy()
+    """RF: pd.Categorical → int codes，NaN → 0（RF 不吃 NaN）"""
+    df = df.copy()
     cat_cols = [c for c in CATEGORICAL_FEATURES if c in df.columns]
     for col in cat_cols:
         if hasattr(df[col], "cat"):
