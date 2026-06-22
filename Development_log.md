@@ -817,3 +817,175 @@ LightGBM 表現明顯遜於 XGBoost，推測與 Optuna 50 trials 在新特徵空
 | In-sample 最優 XGB+LGB+CAT | 37.55% | 0.4456 |
 
 **結論**：所有 ensemble 組合在 R² 上均不如純 XGBoost。等權 XGB+RF 有 0.47% SMAPE 優勢，但 R² 損失 0.0094（高峰預測能力下降）。**純 XGBoost 仍是最佳選擇**。RF 和 LGB 的誤差模式與 XGBoost 高度重疊而非互補；CatBoost 的過擬合使其在 ensemble 中形成誤導。
+
+---
+
+## Section 23：StopSellCount 加回 + 最終 18 特徵基準（2026-06 初）
+
+### 背景
+
+Section 21 特徵重構時將 `StopSellCount` 移除（17 特徵，SMAPE=30.68%/R²=0.5808）。後續實驗確認 `StopSellCount` 與 `AvailableQuantity` 聯合排除效果好過各自單獨移除，但單獨保留 `StopSellCount` 對模型有正向貢獻。
+
+### 結果
+
+將 `StopSellCount` 加回（18 特徵），XGBoost 重新訓練：
+
+| 指標 | 17 特徵 | 18 特徵（+StopSellCount）|
+|------|---------|--------------------------|
+| SMAPE | 30.68% | **30.62%** |
+| R² | 0.5808 | **0.6026** |
+| RMSE | — | 47,280 |
+
+**結論**：StopSellCount 帶來 R² 顯著提升（+0.022），確認加回正確。18 特徵版本為後續所有實驗的基準。
+
+`AvailableQuantity` 仍維持排除（Pearson r = −0.76 與 StopSellCount，引入多重共線性）。
+
+---
+
+## Section 24：多模型改善實驗、Hybrid Ensemble、基礎模型比較（2026-06）
+
+### 24.1 One-Hot 活動特徵實驗（失敗）
+
+**動機**：單一 `IsActivity` 無法區分活動類型（花火節 vs 鐵人三項效應不同），嘗試改為 6 個個別 `Is_X` 欄位（Is_花火節、Is_鐵人三項…）。
+
+**結果**：整體效能下降。根本原因：每個個別活動的出現天數遠低於 XGBoost `min_child_weight` 門檻，樹模型無法在樣本量不足的葉節點上學到可靠規律，信號反而比合併的 `IsActivity` 更弱。
+
+**決策**：git revert 還原，維持 `IsActivity` 合併設計。
+
+---
+
+### 24.2 RF IsActivity 編碼 Bug 修正
+
+**問題**：`encode_for_rf()` 在特徵重構過程中多了一行錯誤的 drop，將 `IsActivity` 在 RF 預測時靜默排除，導致 RF 無法使用這個對其有益的特徵。
+
+**修正**：移除 `encode_for_rf` 中的錯誤 drop 邏輯。
+
+**效果**：
+
+| 指標 | 修正前 | 修正後 |
+|------|--------|--------|
+| SMAPE | ~31.96% | ~30.56% |
+| R² | ~0.475 | ~0.592 |
+
+RF 改善顯著，與 XGBoost 差距大幅縮小。
+
+---
+
+### 24.3 LightGBM 類別特徵編碼 Bug 修正
+
+**問題**：`encode_for_lgbm` 將類別欄位轉為 `cat.codes` 整數，但訓練時從未將 `categorical_feature=cat_cols` 傳給 LightGBM 模型及 Optuna 調參流程，LightGBM 實際上把這些欄位當作連續數值處理。
+
+**修正**：
+- `encode_for_lgbm` 的回傳 encoder dict 加入 `_cat_cols` 欄位
+- `LGBMModel.fit()` 新增 `categorical_feature` 參數
+- `tuner.py` 與 `run_single.py` 傳入 `cat_cols`
+
+**效果**：LightGBM 正確啟用原生類別分裂，效能改善。
+
+---
+
+### 24.4 節假日 vs 一般日誤差分析
+
+分析 XGBoost 與 RF 在不同日期類型的 SMAPE 差異：
+
+| 群組 | 天數 | XGBoost | RF | 差（XGB−RF）|
+|------|------|---------|----|-------------|
+| 假日（IsHoliday=1）| — | — | — | RF 較好 +1.32pp |
+| 活動日（IsActivity=1）| — | — | — | RF 較好 +5.62pp |
+| 一般日（兩者皆0）| — | — | — | XGB 略好 |
+
+**解讀**：XGBoost 對高峰日（峰值集中）有更強的 SHAP 分化能力，但在節假日和活動日上的平均誤差較高；RF 預測較保守（趨均值），在特殊日反而誤差較小。
+
+---
+
+### 24.5 Hybrid Ensemble（手動規則切換）
+
+**動機**：既然 RF 在節假日/活動日較好，XGBoost 在一般日較好，嘗試手動切換。
+
+**規則**：假日（IsHoliday=1）或活動日（IsActivity=1）→ 使用 XGBoost；其餘 → 使用 RF。
+
+**結果**：
+
+| 模型 | SMAPE | R² |
+|------|-------|----|
+| XGBoost | 30.62% | 0.603 |
+| RandomForest | ~30.56% | ~0.592 |
+| Hybrid（假日 XGB，其他 RF）| ~30.89% | **0.607** |
+| Hybrid（假日 RF，其他 XGB）| — | 低於 XGB |
+
+Hybrid 的 R² 略高（0.607），因為 XGBoost 在清明連假峰值日預測更接近；但 SMAPE 反而略差，因為 XGBoost 同時繼承了春節週末尾的高估誤差。
+
+**結論**：R² 微幅改善，但不顯著。切換規則是人工指定而非資料驅動。
+
+---
+
+### 24.6 Stacking 自動 Ensemble（失敗）
+
+**動機**：讓第二層 meta-learner 自動學習何時信任哪個模型，不需手動指定切換規則。
+
+**實作**：TimeSeriesSplit 5 折 OOF 預測 XGBoost + RF，加上脈絡特徵（IsHoliday、IsActivity、Month 等）訓練 Ridge 和 XGBoost meta-learner。
+
+**結果**：Ridge 係數 xgb=+0.64 / rf=−0.62（幾乎相減），表示 meta-learner 在訓練集上學到的是「差分」而非「組合」，預測結果不穩定。
+
+**根本原因**：OOF 預測（每折約 70–80% 訓練資料）與最終模型（100% 訓練資料）的預測分佈不同，導致 meta-learner 的校準在測試集上失效。這是時間序列 Stacking 的固有限制——訓練集本身只有一條序列，OOF/test 分佈位移無法避免。
+
+---
+
+### 24.7 月加總誤差分析
+
+**動機**：業務上最關心「每月總營收估計是否準確」，而非每天的 SMAPE。
+
+**結果（2026 年 2–4 月）**：
+
+| 月份 | 實際 | XGBoost 誤差% | RF 誤差% | Hybrid 誤差% |
+|------|------|--------------|----------|-------------|
+| 2月 | 2,928,300 | +0.6% | +4.2% | +4.7% |
+| 3月 | 2,803,376 | **−17.1%** | −7.9% | −10.1% |
+| 4月 | 5,032,339 | −2.2% | −1.2% | +3.8% |
+| 合計 | 10,764,015 | −5.3% | **−1.5%** | **+0.4%** |
+
+**關鍵發現**：XGBoost 3 月月加總嚴重低估（−17.1%），因為 3 月每天都系統性低估（MPE 大幅負偏）。RF 各月誤差較分散，抵銷後月加總更準（−1.5%）。Hybrid 合計最準（+0.4%），但來自 2 月高估和 4 月低估互相抵銷，而非每月都準。
+
+**SMAPE vs 月加總的關係**：SMAPE 取絕對值，無法預測月加總方向。日均 MPE（Mean Percentage Error，保留正負號）才能反映系統性偏差：MPE ≈ 0 代表誤差互相抵消，月加總就準；MPE 系統偏負則月加總低估。但 MPE 也有限制——高峰日的絕對誤差在月加總中佔比更大，可能使 MPE 方向與月加總方向相反（4 月案例）。
+
+---
+
+### 24.8 預訓練基礎時間序列模型（零樣本預測）
+
+**動機**：測試 Amazon Chronos 和 Google TimesFM 等基礎模型在單變量零樣本預測上的效能，確認與 XGBoost 的差距。
+
+**實作**（`run_foundation_models.py`）：
+- 只使用歷史 Revenue 序列（1340 天），不加入任何外生特徵
+- Chronos：`amazon/chronos-t5-small`，CPU 推論，預測中位數（20 samples 取 q=0.5）
+- TimesFM：`google/timesfm-2.5-200m-pytorch`，CPU 推論，`compile()` 後呼叫 `forecast()`
+- 技術細節：TimesFM patch_size=32，context 長度需能被 32 整除，不足時前端補零
+
+**結果**：
+
+| 模型 | SMAPE | RMSE | R² |
+|------|-------|------|----|
+| **XGBoost（baseline）** | **30.62%** | **47,280** | **0.603** |
+| TimesFM-2.5-200M | 41.70% | 75,395 | −0.010 |
+| Chronos-T5-Small | 59.54% | 96,155 | −0.644 |
+
+**結論**：兩個基礎模型 R² 皆為負值或接近 0（等同於猜均值），差距顯著。根本原因：
+1. 飯店營收受假日、定價、活動強烈驅動，這些外生特徵零樣本模型完全看不到
+2. 90 天預測 horizon 過長（Chronos 建議 ≤ 64 天）
+3. 澎湖飯店資料的節日脈衝模式不在預訓練資料分佈內
+
+此實驗確認：在有豐富外生特徵的場景下，特徵工程 + 樹模型遠勝零樣本時序基礎模型。
+
+---
+
+### Section 24 總結
+
+| 實驗 | 結果 | 結論 |
+|------|------|------|
+| One-hot 活動特徵 | 退步 | 各活動樣本量不足 min_child_weight |
+| RF IsActivity bug 修正 | SMAPE ↓1.4pp，R² ↑0.12 | 編碼錯誤修正，RF 效能大幅改善 |
+| LightGBM 類別編碼修正 | 效能改善 | categorical_feature 未正確傳遞 |
+| Hybrid Ensemble | R² 0.607（+0.004）| 微幅改善，但規則人工指定 |
+| Stacking | 無改善 | 時序 OOF/test 分佈位移 |
+| 基礎模型（Chronos/TimesFM）| SMAPE 41-60%，R²<0 | 無外生特徵下遠遜於 XGBoost |
+
+**最終最佳模型維持：XGBoost（18 特徵），SMAPE=30.62%，R²=0.603。**

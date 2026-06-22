@@ -4,14 +4,25 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Commands
 
+### Setup & Run (Windows)
 ```powershell
-# Setup (Windows)
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
 
 # Train all three models end-to-end
 $env:PYTHONIOENCODING="utf-8"; python main.py
+```
+
+### Setup & Run (Mac / Linux)
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+# Train all three models end-to-end (Mac 預設即為 UTF-8)
+python3 main.py
+```
 
 # Retrain a single model and update comparison table
 $env:PYTHONIOENCODING="utf-8"; python run_single.py XGBoost
